@@ -21,4 +21,5 @@
     <string name="environments_screen_title">Environments</string>
     <string name="diagnostics_screen_title">Link Diagnostics</string>
     <string name="upgrade_screen_title">Plans &amp; Upgrade</string>
+    <string name="qa_runner_screen_title">QA Suite Runner</string>
 </resources>

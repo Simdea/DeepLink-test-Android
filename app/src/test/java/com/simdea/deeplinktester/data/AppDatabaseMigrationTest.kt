@@ -2,6 +2,7 @@ package com.simdea.deeplinktester.data
 
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.simdea.deeplinktester.core.sync.SyncState
+import com.simdea.deeplinktester.qa.QaResultStatus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -134,5 +135,44 @@ class AppDatabaseMigrationTest {
         assertNull(env.remoteId)
         assertNull(env.deletedAt)
         assertEquals(SyncState.PENDING_UPLOAD, env.syncState)
+    }
+
+    @Test
+    fun `MIGRATION_6_7 creates qa_runs and qa_item_results tables with cascade FK and index`() {
+        val executedSql = mutableListOf<String>()
+        val fakeDb = Proxy.newProxyInstance(
+            SupportSQLiteDatabase::class.java.classLoader,
+            arrayOf(SupportSQLiteDatabase::class.java)
+        ) { _, method, args ->
+            if (method.name == "execSQL" && args != null && args.isNotEmpty()) {
+                executedSql += args[0] as String
+            }
+            when (method.returnType) {
+                Boolean::class.javaPrimitiveType -> false
+                Int::class.javaPrimitiveType -> 0
+                Long::class.javaPrimitiveType -> 0L
+                else -> null
+            }
+        } as SupportSQLiteDatabase
+
+        assertEquals(6, AppDatabase.MIGRATION_6_7.startVersion)
+        assertEquals(7, AppDatabase.MIGRATION_6_7.endVersion)
+
+        AppDatabase.MIGRATION_6_7.migrate(fakeDb)
+
+        assertEquals(3, executedSql.size)
+        assertTrue(executedSql[0].contains("CREATE TABLE IF NOT EXISTS `qa_runs`", ignoreCase = true))
+        assertTrue(executedSql[1].contains("CREATE TABLE IF NOT EXISTS `qa_item_results`", ignoreCase = true))
+        assertTrue(executedSql[1].contains("ON DELETE CASCADE", ignoreCase = true))
+        assertTrue(executedSql[2].contains("CREATE INDEX IF NOT EXISTS `index_qa_item_results_runId`", ignoreCase = true))
+    }
+
+    @Test
+    fun `QaTypeConverters round-trips QaResultStatus and defaults unknown to SKIPPED`() {
+        for (status in QaResultStatus.entries) {
+            val encoded = QaTypeConverters.fromQaResultStatus(status)
+            assertEquals(status, QaTypeConverters.toQaResultStatus(encoded))
+        }
+        assertEquals(QaResultStatus.SKIPPED, QaTypeConverters.toQaResultStatus("UNKNOWN_STATUS"))
     }
 }

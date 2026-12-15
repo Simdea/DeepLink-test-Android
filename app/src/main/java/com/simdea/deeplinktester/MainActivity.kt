@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ManageSearch
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material.icons.outlined.CollectionsBookmark
@@ -83,6 +84,8 @@ import com.simdea.deeplinktester.ui.history.HistoryViewModel
 import com.simdea.deeplinktester.ui.main.MainViewModel
 import com.simdea.deeplinktester.ui.onboarding.OnboardingScreen
 import com.simdea.deeplinktester.ui.onboarding.OnboardingViewModel
+import com.simdea.deeplinktester.ui.qa.QaRunnerScreen
+import com.simdea.deeplinktester.ui.qa.QaRunnerViewModel
 import com.simdea.deeplinktester.ui.scanner.QrCodeScannerScreen
 import com.simdea.deeplinktester.ui.settings.ExportBundleOptions
 import com.simdea.deeplinktester.ui.settings.SettingsScreen
@@ -118,6 +121,9 @@ sealed class Screen(val route: String, val resourceId: Int, val icon: @Composabl
     object CollectionDetails : Screen("collection-details/{collectionId}", R.string.collection_details_screen_title, { Icon(Icons.Filled.Info, contentDescription = null) }) {
         fun createRoute(collectionId: Int) = "collection-details/$collectionId"
     }
+    object QaRunner : Screen("qa-runner/{collectionId}", R.string.qa_runner_screen_title, { Icon(Icons.Filled.PlayArrow, contentDescription = null) }) {
+        fun createRoute(collectionId: Int) = "qa-runner/$collectionId"
+    }
     object Upgrade : Screen("upgrade", R.string.upgrade_screen_title, { Icon(Icons.Filled.WorkspacePremium, contentDescription = null) })
 }
 
@@ -143,6 +149,13 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         (application as? DeepLinkApplication)?.container?.entitlementRepository?.onAppForegrounded()
+    }
+
+    override fun onDestroy() {
+        if (isFinishing) {
+            (application as? DeepLinkApplication)?.container?.lanPairingServer?.stop()
+        }
+        super.onDestroy()
     }
 }
 
@@ -635,9 +648,35 @@ fun AppNavigation() {
                             activeEnvironment = activeEnvironment,
                             onSelectEnvironment = environmentsViewModel::selectEnvironment,
                             onManageEnvironments = navigateToEnvironments,
-                            onInspect = { deeplink -> navigateToDiagnostics(deeplink.deeplink) }
+                            onInspect = { deeplink -> navigateToDiagnostics(deeplink.deeplink) },
+                            onRunQaSuite = {
+                                navController.navigate(Screen.QaRunner.createRoute(collection.collectionId)) {
+                                    launchSingleTop = true
+                                }
+                            }
                         )
                     }
+                }
+                composable(
+                    route = Screen.QaRunner.route,
+                    arguments = listOf(navArgument("collectionId") { type = NavType.IntType })
+                ) { backStackEntry ->
+                    val targetCollectionId = backStackEntry.arguments?.getInt("collectionId") ?: return@composable
+                    val qaViewModel: QaRunnerViewModel = viewModel(
+                        factory = appContainer.qaRunnerViewModelFactory(targetCollectionId)
+                    )
+                    QaRunnerScreen(
+                        viewModel = qaViewModel,
+                        onNavigateUp = { navController.navigateUp() },
+                        onShowMessage = { message ->
+                            scope.launch {
+                                snackbarHostState.showSnackbar(
+                                    message = message,
+                                    duration = SnackbarDuration.Short
+                                )
+                            }
+                        }
+                    )
                 }
                 composable(Screen.Settings.route) {
                     val settingsViewModel: SettingsViewModel = viewModel(
@@ -649,6 +688,7 @@ fun AppNavigation() {
                     val maskedByokKeyPreview by settingsViewModel.maskedByokKeyPreview.collectAsState()
                     val nanoAvailability by settingsViewModel.nanoAvailability.collectAsState()
                     val aiSettingsMessage by settingsViewModel.aiSettingsMessage.collectAsState()
+                    val lanPairingState by settingsViewModel.lanPairingState.collectAsState()
 
                     LaunchedEffect(aiSettingsMessage) {
                         val msg = aiSettingsMessage ?: return@LaunchedEffect
@@ -762,7 +802,19 @@ fun AppNavigation() {
                         onClearByokKey = settingsViewModel::clearByokKey,
                         onTogglePreferOnDeviceOffline = settingsViewModel::setPreferOnDeviceOffline,
                         onDownloadGeminiNano = settingsViewModel::downloadGeminiNano,
-                        onToggleCloudDisclosure = settingsViewModel::setCloudDisclosureAccepted
+                        onToggleCloudDisclosure = settingsViewModel::setCloudDisclosureAccepted,
+                        lanPairingState = lanPairingState,
+                        onToggleLanPairing = settingsViewModel::toggleLanPairing,
+                        onRegenerateLanPin = settingsViewModel::regenerateLanPin,
+                        onClearLanDispatchLog = settingsViewModel::clearLanDispatchLog,
+                        onShowMessage = { message ->
+                            scope.launch {
+                                snackbarHostState.showSnackbar(
+                                    message = message,
+                                    duration = SnackbarDuration.Short
+                                )
+                            }
+                        }
                     )
                 }
                 composable(Screen.Environments.route) {

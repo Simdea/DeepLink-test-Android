@@ -13,6 +13,8 @@ import com.simdea.deeplinktester.ai.NanoDownloadProgress
 import com.simdea.deeplinktester.data.preferences.ThemeOption
 import com.simdea.deeplinktester.data.preferences.UserPreferencesRepository
 import com.simdea.deeplinktester.di.AppContainer
+import com.simdea.deeplinktester.pairing.LanPairingServer
+import com.simdea.deeplinktester.pairing.LanPairingState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -24,13 +26,16 @@ class SettingsViewModel(
     private val userPreferencesRepository: UserPreferencesRepository,
     private val aiPreferencesStore: AiPreferencesStore? = null,
     private val byokKeyStore: ByokKeyStore? = null,
-    private val geminiNanoProvider: GeminiNanoProvider? = null
+    private val geminiNanoProvider: GeminiNanoProvider? = null,
+    private val lanPairingServer: LanPairingServer? = null
 ) : ViewModel() {
 
     val themeOptionFlow = userPreferencesRepository.themeOptionFlow
     val cloudSyncEnabledFlow = userPreferencesRepository.cloudSyncEnabledFlow
     val syncEnvironmentSecretsFlow = userPreferencesRepository.syncEnvironmentSecretsFlow
     val aiPreferencesFlow = aiPreferencesStore?.preferencesFlow ?: flowOf(AiPreferences())
+    val lanPairingState: StateFlow<LanPairingState> =
+        lanPairingServer?.state ?: MutableStateFlow(LanPairingState())
 
     private val _maskedByokKeyPreview = MutableStateFlow(byokKeyStore?.getMaskedPreview())
     val maskedByokKeyPreview: StateFlow<String?> = _maskedByokKeyPreview.asStateFlow()
@@ -134,6 +139,23 @@ class SettingsViewModel(
         }
     }
 
+    fun toggleLanPairing(enabled: Boolean) {
+        val server = lanPairingServer ?: return
+        if (enabled) {
+            runCatching { server.start() }
+        } else {
+            server.stop()
+        }
+    }
+
+    fun regenerateLanPin() {
+        lanPairingServer?.regeneratePin()
+    }
+
+    fun clearLanDispatchLog() {
+        lanPairingServer?.clearLog()
+    }
+
     companion object {
         fun provideFactory(
             appContainer: AppContainer,
@@ -144,7 +166,8 @@ class SettingsViewModel(
                     userPreferencesRepository = appContainer.userPreferencesRepository,
                     aiPreferencesStore = appContainer.aiPreferencesRepository,
                     byokKeyStore = appContainer.byokKeyStore,
-                    geminiNanoProvider = appContainer.geminiNanoProvider
+                    geminiNanoProvider = appContainer.geminiNanoProvider,
+                    lanPairingServer = appContainer.lanPairingServer
                 ) as T
             }
         }
