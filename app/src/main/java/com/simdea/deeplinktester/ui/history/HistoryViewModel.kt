@@ -1,23 +1,33 @@
 package com.simdea.deeplinktester.ui.history
 
-import android.app.Application
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import com.simdea.deeplinktester.data.AppDatabase
+import com.simdea.deeplinktester.core.model.CollectionSpec
+import com.simdea.deeplinktester.core.model.DeepLinkBundleV2
+import com.simdea.deeplinktester.core.model.DeepLinkSpec
 import com.simdea.deeplinktester.data.Collection
 import com.simdea.deeplinktester.data.Deeplink
 import com.simdea.deeplinktester.data.DeeplinkCollectionCrossRef
 import com.simdea.deeplinktester.data.DeeplinkDao
 import com.simdea.deeplinktester.data.DeeplinkWithCollections
+import com.simdea.deeplinktester.di.AppContainer
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import com.simdea.deeplinktester.data.CollectionWithDeeplinkCount
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.time.Instant
+
+data class ImportSummary(
+    val addedDeeplinks: Int,
+    val createdCollections: Int,
+    val linkedCollections: Int
+)
 
 class HistoryViewModel(private val deeplinkDao: DeeplinkDao) : ViewModel() {
 
@@ -213,11 +223,137 @@ class HistoryViewModel(private val deeplinkDao: DeeplinkDao) : ViewModel() {
         }
     }
 
-    class HistoryViewModelFactory(private val application: Application) : ViewModelProvider.Factory {
+    suspend fun buildExportBundle(): DeepLinkBundleV2 {
+        val allHistory = deeplinkDao.getAll().first()
+        val allCollections = deeplinkDao.getAllCollections().first()
+
+        val itemsByCollectionId = mutableMapOf<Int, MutableList<DeepLinkSpec>>()
+        val uncategorized = mutableListOf<DeepLinkSpec>()
+
+        for (entry in allHistory) {
+            val spec = DeepLinkSpec(
+                title = entry.deeplink.title,
+                uri = entry.deeplink.deeplink,
+                timestamp = entry.deeplink.timestamp,
+                isFavorite = entry.deeplink.isFavorite
+            )
+            if (entry.collections.isEmpty()) {
+                uncategorized.add(spec)
+            } else {
+                for (collection in entry.collections) {
+                    itemsByCollectionId
+                        .getOrPut(collection.collectionId) { mutableListOf() }
+                        .add(spec)
+                }
+            }
+        }
+
+        val collectionSpecs = allCollections.map { collection ->
+            CollectionSpec(
+                name = collection.name,
+                items = itemsByCollectionId[collection.collectionId].orEmpty()
+            )
+        }
+
+        return DeepLinkBundleV2(
+            schemaVersion = DeepLinkBundleV2.CURRENT_SCHEMA_VERSION,
+            exportedAt = Instant.now().toString(),
+            collections = collectionSpecs,
+            deeplinks = uncategorized
+        )
+    }
+
+    suspend fun importBundle(bundle: DeepLinkBundleV2): ImportSummary {
+        val existingHistory = deeplinkDao.getAll().first()
+        val existingByUri = existingHistory
+            .associate { it.deeplink.deeplink to it.deeplink.id }
+            .toMutableMap()
+        val existingLinks = existingHistory
+            .flatMap { entry ->
+                entry.collections.map { col -> entry.deeplink.id to col.collectionId }
+            }
+            .toMutableSet()
+
+        val collectionsByName = deeplinkDao.getAllCollections().first()
+            .associate { it.name to it.collectionId }
+            .toMutableMap()
+
+        var addedDeeplinks = 0
+        var createdCollections = 0
+        var linkedCollections = 0
+
+        suspend fun ensureDeeplinkId(spec: DeepLinkSpec): Int {
+            val existingId = existingByUri[spec.uri]
+            if (existingId != null) return existingId
+
+            val timestamp = if (spec.timestamp > 0L) spec.timestamp else System.currentTimeMillis()
+            val title = spec.title.ifBlank { spec.uri }
+            deeplinkDao.insert(
+                Deeplink(
+                    title = title,
+                    deeplink = spec.uri,
+                    timestamp = timestamp,
+                    isFavorite = spec.isFavorite
+                )
+            )
+            val insertedId = deeplinkDao.getAll().first()
+                .filter { it.deeplink.deeplink == spec.uri }
+                .maxByOrNull { it.deeplink.id }
+                ?.deeplink?.id
+                ?: error("Failed to retrieve inserted deeplink ID for ${spec.uri}")
+
+            existingByUri[spec.uri] = insertedId
+            addedDeeplinks++
+            return insertedId
+        }
+
+        for (collectionSpec in bundle.collections) {
+            val colName = collectionSpec.name.trim()
+            if (colName.isEmpty()) {
+                for (item in collectionSpec.items) {
+                    ensureDeeplinkId(item)
+                }
+                continue
+            }
+
+            val collectionId = collectionsByName[colName] ?: run {
+                val newId = deeplinkDao.insertCollection(Collection(name = colName)).toInt()
+                collectionsByName[colName] = newId
+                createdCollections++
+                newId
+            }
+
+            for (item in collectionSpec.items) {
+                val deeplinkId = ensureDeeplinkId(item)
+                val linkKey = deeplinkId to collectionId
+                if (existingLinks.add(linkKey)) {
+                    deeplinkDao.insertDeeplinkCollectionCrossRef(
+                        DeeplinkCollectionCrossRef(
+                            deeplinkId = deeplinkId,
+                            collectionId = collectionId
+                        )
+                    )
+                    linkedCollections++
+                }
+            }
+        }
+
+        for (spec in bundle.deeplinks) {
+            ensureDeeplinkId(spec)
+        }
+
+        return ImportSummary(
+            addedDeeplinks = addedDeeplinks,
+            createdCollections = createdCollections,
+            linkedCollections = linkedCollections
+        )
+    }
+
+    class HistoryViewModelFactory(private val appContainer: AppContainer) : ViewModelProvider.Factory {
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
             if (modelClass.isAssignableFrom(HistoryViewModel::class.java)) {
                 @Suppress("UNCHECKED_CAST")
-                return HistoryViewModel(AppDatabase.getDatabase(application).deeplinkDao()) as T
+                return HistoryViewModel(appContainer.deeplinkDao) as T
             }
             throw IllegalArgumentException("Unknown ViewModel class")
         }

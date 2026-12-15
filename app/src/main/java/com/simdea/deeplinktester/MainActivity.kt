@@ -1,6 +1,5 @@
 package com.simdea.deeplinktester
 
-import android.app.Application
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.graphics.Color
@@ -38,11 +37,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
-import com.google.gson.Gson
-import com.google.gson.reflect.TypeToken
 import com.google.android.gms.ads.MobileAds
-import com.simdea.deeplinktester.data.Deeplink
-import com.simdea.deeplinktester.data.DeeplinkWithCollections
 import com.simdea.deeplinktester.ui.ads.BannerAd
 import com.simdea.deeplinktester.ui.history.HistoryScreen
 import com.simdea.deeplinktester.data.preferences.ThemeOption
@@ -59,11 +54,9 @@ import com.simdea.deeplinktester.ui.details.DetailsScreen
 import com.simdea.deeplinktester.ui.collectiondetails.CollectionDetailsScreen
 import com.simdea.deeplinktester.ui.settings.SettingsViewModel
 import com.simdea.deeplinktester.ui.theme.DeepLinkTestAndroidTheme
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import java.io.BufferedReader
-import java.io.InputStreamReader
-import java.net.URI
+import kotlinx.coroutines.withContext
 import java.net.URLEncoder
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Settings
@@ -112,8 +105,11 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun AppNavigation() {
     val context = LocalContext.current
+    val appContainer = remember(context) {
+        (context.applicationContext as DeepLinkApplication).container
+    }
     val mainViewModel: MainViewModel = viewModel(
-        factory = MainViewModel.provideFactory(context.applicationContext as Application)
+        factory = MainViewModel.provideFactory(appContainer)
     )
     val themeOption by mainViewModel.themeOption.collectAsState()
     val onboardingCompleted by mainViewModel.onboardingCompleted.collectAsState()
@@ -141,23 +137,37 @@ fun AppNavigation() {
 
     val navController = rememberNavController()
     val historyViewModel: HistoryViewModel = viewModel(
-        factory = HistoryViewModel.HistoryViewModelFactory(
-            context.applicationContext as Application
-        )
+        factory = HistoryViewModel.HistoryViewModelFactory(appContainer)
     )
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
-    val gson = Gson()
+    val bundleCodec = appContainer.collectionBundleCodec
 
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
         uri?.let {
             scope.launch {
-                val history = historyViewModel.history.first()
-                val json = gson.toJson(history)
-                context.contentResolver.openOutputStream(it)?.use { outputStream ->
-                    outputStream.write(json.toByteArray())
+                runCatching {
+                    val bundle = historyViewModel.buildExportBundle()
+                    val json = bundleCodec.encode(bundle)
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(it)?.use { outputStream ->
+                            outputStream.write(json.toByteArray(Charsets.UTF_8))
+                        } ?: error("Unable to open output stream")
+                    }
+                    bundle
+                }.onSuccess { bundle ->
+                    val linkCount = bundle.collections.sumOf { col -> col.items.size } + bundle.deeplinks.size
+                    snackbarHostState.showSnackbar(
+                        message = "Exported ${bundle.collections.size} collections and $linkCount links",
+                        duration = SnackbarDuration.Short
+                    )
+                }.onFailure { error ->
+                    snackbarHostState.showSnackbar(
+                        message = "Export failed: ${error.localizedMessage ?: "Unknown error"}",
+                        duration = SnackbarDuration.Long
+                    )
                 }
             }
         }
@@ -168,15 +178,24 @@ fun AppNavigation() {
     ) { uri ->
         uri?.let {
             scope.launch {
-                context.contentResolver.openInputStream(it)?.use { inputStream ->
-                    val reader = BufferedReader(InputStreamReader(inputStream))
-                    val json = reader.readText()
-                    val type = object : TypeToken<List<Deeplink>>() {}.type
-                    val importedHistory: List<Deeplink> = gson.fromJson(json, type)
-                    val currentHistory = historyViewModel.history.first()
-                    val currentDeeplinks = currentHistory.map { it.deeplink.deeplink }.toSet()
-                    val newDeeplinks = importedHistory.filter { !currentDeeplinks.contains(it.deeplink) }
-                    newDeeplinks.forEach { historyViewModel.addDeeplink(it) }
+                runCatching {
+                    val json = withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(it)?.use { inputStream ->
+                            inputStream.bufferedReader(Charsets.UTF_8).readText()
+                        } ?: error("Unable to open input stream")
+                    }
+                    val bundle = bundleCodec.decode(json)
+                    historyViewModel.importBundle(bundle)
+                }.onSuccess { result ->
+                    snackbarHostState.showSnackbar(
+                        message = "Imported ${result.addedDeeplinks} links (${result.linkedCollections} collection links)",
+                        duration = SnackbarDuration.Short
+                    )
+                }.onFailure { error ->
+                    snackbarHostState.showSnackbar(
+                        message = "Import failed: ${error.localizedMessage ?: "Invalid JSON format"}",
+                        duration = SnackbarDuration.Long
+                    )
                 }
             }
         }
@@ -273,9 +292,7 @@ fun AppNavigation() {
                     }
                     composable(Screen.Onboarding.route) {
                         val onboardingViewModel: OnboardingViewModel = viewModel(
-                            factory = OnboardingViewModel.provideFactory(
-                                context.applicationContext as Application
-                            )
+                            factory = OnboardingViewModel.provideFactory(appContainer)
                         )
                         OnboardingScreen(
                             onOnboardingCompleted = {
@@ -390,11 +407,11 @@ fun AppNavigation() {
                     }
                     composable(Screen.Settings.route) {
                         val settingsViewModel: SettingsViewModel = viewModel(
-                            factory = SettingsViewModel.provideFactory(context.applicationContext as Application)
+                            factory = SettingsViewModel.provideFactory(appContainer)
                         )
                         val themeOption by settingsViewModel.themeOptionFlow.collectAsState(initial = ThemeOption.SYSTEM)
                         SettingsScreen(
-                            onExport = { exportLauncher.launch("deeplink_history.json") },
+                            onExport = { exportLauncher.launch("deeplink-collection.json") },
                             onImport = { importLauncher.launch(arrayOf("*/*")) },
                             themeOption = themeOption,
                             onThemeOptionSelected = { settingsViewModel.updateThemeOption(it) }

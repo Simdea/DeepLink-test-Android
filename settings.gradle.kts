@@ -20,4 +20,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "DeepLinkTester"
-include(":app")
+include(":app", ":core")

@@ -1,10 +1,10 @@
 package com.simdea.deeplinktester.ui.onboarding
 
-import android.app.Application
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.simdea.deeplinktester.data.preferences.UserPreferencesRepository
+import com.simdea.deeplinktester.di.AppContainer
 import kotlinx.coroutines.launch
 
 class OnboardingViewModel(
@@ -19,12 +19,12 @@ class OnboardingViewModel(
 
     companion object {
         fun provideFactory(
-            application: Application,
+            appContainer: AppContainer,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
                 return OnboardingViewModel(
-                    UserPreferencesRepository(application)
+                    appContainer.userPreferencesRepository
                 ) as T
             }
         }
