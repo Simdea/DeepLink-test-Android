@@ -1,0 +1,24 @@
+{
+  "name": "deeplink-tester-functions",
+  "version": "1.0.0",
+  "description": "Firebase Cloud Functions for DeepLink Tester Play Billing verification, RTDN handling, AI quota, and scheduled link monitors.",
+  "main": "lib/index.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc",
+    "test": "vitest run",
+    "lint": "tsc --noEmit"
+  },
+  "dependencies": {
+    "firebase-admin": "^13.2.0",
+    "firebase-functions": "^6.3.2",
+    "google-auth-library": "^9.15.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.10",
+    "typescript": "^5.8.2",
+    "vitest": "^3.0.9"
+  }
+}

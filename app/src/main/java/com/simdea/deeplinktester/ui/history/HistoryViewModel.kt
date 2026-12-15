@@ -12,6 +12,7 @@ import com.simdea.deeplinktester.core.model.IntentConfigSpec
 import com.simdea.deeplinktester.core.model.IntentExtra
 import com.simdea.deeplinktester.core.model.IntentExtraSpec
 import com.simdea.deeplinktester.core.model.IntentFlag
+import com.simdea.deeplinktester.core.sync.SyncState
 import com.simdea.deeplinktester.data.Collection
 import com.simdea.deeplinktester.data.CollectionWithDeeplinkCount
 import com.simdea.deeplinktester.data.Deeplink
@@ -127,13 +128,30 @@ class HistoryViewModel(
 
     fun removeDeeplink(deeplink: Deeplink) {
         viewModelScope.launch {
-            deeplinkDao.delete(deeplink)
+            if (deeplink.remoteId != null) {
+                val now = System.currentTimeMillis()
+                deeplinkDao.update(
+                    deeplink.copy(
+                        deletedAt = now,
+                        updatedAt = now,
+                        syncState = SyncState.PENDING_DELETE
+                    )
+                )
+            } else {
+                deeplinkDao.delete(deeplink)
+            }
         }
     }
 
     fun toggleFavorite(deeplink: Deeplink) {
         viewModelScope.launch {
-            deeplinkDao.update(deeplink.copy(isFavorite = !deeplink.isFavorite))
+            deeplinkDao.update(
+                deeplink.copy(
+                    isFavorite = !deeplink.isFavorite,
+                    updatedAt = System.currentTimeMillis(),
+                    syncState = SyncState.PENDING_UPLOAD
+                )
+            )
         }
     }
 
@@ -162,7 +180,12 @@ class HistoryViewModel(
 
     fun updateDeeplink(deeplink: Deeplink) {
         viewModelScope.launch {
-            deeplinkDao.update(deeplink)
+            deeplinkDao.update(
+                deeplink.copy(
+                    updatedAt = System.currentTimeMillis(),
+                    syncState = SyncState.PENDING_UPLOAD
+                )
+            )
         }
     }
 
@@ -212,7 +235,12 @@ class HistoryViewModel(
 
     fun updateCollection(collection: Collection) {
         viewModelScope.launch {
-            deeplinkDao.updateCollection(collection)
+            deeplinkDao.updateCollection(
+                collection.copy(
+                    updatedAt = System.currentTimeMillis(),
+                    syncState = SyncState.PENDING_UPLOAD
+                )
+            )
         }
     }
 
@@ -221,7 +249,18 @@ class HistoryViewModel(
             if (collection.collectionId == _selectedCollectionId.value) {
                 _selectedCollectionId.value = null
             }
-            deeplinkDao.deleteCollection(collection)
+            if (collection.remoteId != null) {
+                val now = System.currentTimeMillis()
+                deeplinkDao.updateCollection(
+                    collection.copy(
+                        deletedAt = now,
+                        updatedAt = now,
+                        syncState = SyncState.PENDING_DELETE
+                    )
+                )
+            } else {
+                deeplinkDao.deleteCollection(collection)
+            }
         }
     }
 

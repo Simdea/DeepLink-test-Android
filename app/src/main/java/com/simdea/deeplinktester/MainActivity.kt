@@ -1,5 +1,6 @@
 package com.simdea.deeplinktester
 
+import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
@@ -22,6 +23,7 @@ import androidx.compose.material.icons.automirrored.filled.ManageSearch
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material.icons.outlined.CollectionsBookmark
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Science
@@ -44,6 +46,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,6 +67,7 @@ import com.simdea.deeplinktester.core.model.IntentConfig
 import com.simdea.deeplinktester.data.Deeplink
 import com.simdea.deeplinktester.data.preferences.ThemeOption
 import com.simdea.deeplinktester.platform.LaunchResult
+import com.simdea.deeplinktester.sync.CloudSyncScheduler
 import com.simdea.deeplinktester.ui.ads.BannerAd
 import com.simdea.deeplinktester.ui.collectiondetails.CollectionDetailsScreen
 import com.simdea.deeplinktester.ui.collections.CollectionsScreen
@@ -83,6 +87,7 @@ import com.simdea.deeplinktester.ui.settings.SettingsScreen
 import com.simdea.deeplinktester.ui.settings.SettingsViewModel
 import com.simdea.deeplinktester.ui.tester.TesterScreen
 import com.simdea.deeplinktester.ui.theme.DeepLinkTestAndroidTheme
+import com.simdea.deeplinktester.ui.upgrade.UpgradeScreen
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -106,6 +111,7 @@ sealed class Screen(val route: String, val resourceId: Int, val icon: @Composabl
     object CollectionDetails : Screen("collection-details/{collectionId}", R.string.collection_details_screen_title, { Icon(Icons.Filled.Info, contentDescription = null) }) {
         fun createRoute(collectionId: Int) = "collection-details/$collectionId"
     }
+    object Upgrade : Screen("upgrade", R.string.upgrade_screen_title, { Icon(Icons.Filled.WorkspacePremium, contentDescription = null) })
 }
 
 val items = listOf(
@@ -122,10 +128,14 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             window.isNavigationBarContrastEnforced = false
         }
-        MobileAds.initialize(this)
         setContent {
             AppNavigation()
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        (application as? DeepLinkApplication)?.container?.entitlementRepository?.onAppForegrounded()
     }
 }
 
@@ -180,8 +190,54 @@ fun AppNavigation() {
     val bundleCodec = appContainer.collectionBundleCodec
     val intentLauncher = appContainer.intentLauncher
 
+    val entitlementState by appContainer.entitlementRepository.entitlementState.collectAsState()
+    val isEntitlementHydrated by appContainer.entitlementRepository.isHydrated.collectAsState()
+    val billingOffers by appContainer.entitlementRepository.productOffers.collectAsState()
+    val billingMessage by appContainer.entitlementRepository.billingMessage.collectAsState()
+    val authUser by appContainer.authRepository.currentUser.collectAsState()
+    val monitors by appContainer.linkMonitorRepository.observeMonitors().collectAsState(initial = emptyList())
+    val cloudSyncEnabled by appContainer.userPreferencesRepository.cloudSyncEnabledFlow.collectAsState(initial = false)
+    val syncEnvironmentSecrets by appContainer.userPreferencesRepository.syncEnvironmentSecretsFlow.collectAsState(initial = false)
+
+    var adsInitialized by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(isEntitlementHydrated, entitlementState.isAdFree) {
+        if (isEntitlementHydrated && !entitlementState.isAdFree && !adsInitialized) {
+            adsInitialized = true
+            MobileAds.initialize(context.applicationContext)
+        }
+    }
+
+    LaunchedEffect(billingMessage) {
+        val msg = billingMessage ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(message = msg, duration = SnackbarDuration.Short)
+        appContainer.entitlementRepository.clearBillingMessage()
+    }
+
+    LaunchedEffect(entitlementState.hasCloudSync, authUser?.uid, cloudSyncEnabled) {
+        if (entitlementState.hasCloudSync && authUser != null && cloudSyncEnabled) {
+            CloudSyncScheduler.schedulePeriodicSync(context)
+            CloudSyncScheduler.enqueueImmediateSync(context)
+        } else {
+            CloudSyncScheduler.cancelSync(context)
+        }
+    }
+
     var pendingExportOptions by remember { mutableStateOf(ExportBundleOptions()) }
     var pendingImportBundle by remember { mutableStateOf<DeepLinkBundleV2?>(null) }
+
+    val navigateToUpgrade: () -> Unit = {
+        navController.navigate(Screen.Upgrade.route) {
+            launchSingleTop = true
+        }
+    }
+
+    val openPlaySubscriptions: () -> Unit = {
+        val intent = Intent(
+            Intent.ACTION_VIEW,
+            Uri.parse("https://play.google.com/store/account/subscriptions?package=${context.packageName}")
+        )
+        runCatching { context.startActivity(intent) }
+    }
 
     val navigateToEnvironments: () -> Unit = {
         navController.navigate(Screen.Environments.route) {
@@ -322,7 +378,12 @@ fun AppNavigation() {
             bottomBar = {
                 if (showBottomBar) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        BannerAd()
+                        if (isEntitlementHydrated && !entitlementState.isAdFree) {
+                            BannerAd(
+                                visible = true,
+                                onRemoveAdsClick = navigateToUpgrade
+                            )
+                        }
                         NavigationBar {
                             items.forEach { screen ->
                                 val isSelected = currentDestination?.hierarchy?.any { dest ->
@@ -550,7 +611,73 @@ fun AppNavigation() {
                         },
                         onDismissImport = { pendingImportBundle = null },
                         themeOption = themeOptionState,
-                        onThemeOptionSelected = { settingsViewModel.updateThemeOption(it) }
+                        onThemeOptionSelected = { settingsViewModel.updateThemeOption(it) },
+                        entitlementState = entitlementState,
+                        authUser = authUser,
+                        cloudSyncEnabled = cloudSyncEnabled,
+                        syncEnvironmentSecrets = syncEnvironmentSecrets,
+                        monitors = monitors,
+                        onOpenUpgrade = navigateToUpgrade,
+                        onRestorePurchases = { appContainer.entitlementRepository.restorePurchases() },
+                        onManageSubscription = openPlaySubscriptions,
+                        onSignInWithGoogle = {
+                            val hostActivity = activity ?: return@SettingsScreen
+                            scope.launch {
+                                appContainer.authRepository.signInWithGoogle(hostActivity)
+                                    .onSuccess { user ->
+                                        snackbarHostState.showSnackbar("Signed in as ${user.email ?: user.uid}")
+                                    }
+                                    .onFailure { err ->
+                                        snackbarHostState.showSnackbar(
+                                            err.localizedMessage ?: "Google sign-in failed",
+                                            duration = SnackbarDuration.Long
+                                        )
+                                    }
+                            }
+                        },
+                        onSignInWithGitHub = {
+                            val hostActivity = activity ?: return@SettingsScreen
+                            scope.launch {
+                                appContainer.authRepository.signInWithGitHub(hostActivity)
+                                    .onSuccess { user ->
+                                        snackbarHostState.showSnackbar("Signed in with GitHub (${user.email ?: user.uid})")
+                                    }
+                                    .onFailure { err ->
+                                        snackbarHostState.showSnackbar(
+                                            err.localizedMessage ?: "GitHub sign-in failed",
+                                            duration = SnackbarDuration.Long
+                                        )
+                                    }
+                            }
+                        },
+                        onSignOut = {
+                            appContainer.authRepository.signOut()
+                            scope.launch { snackbarHostState.showSnackbar("Signed out") }
+                        },
+                        onToggleCloudSync = { enabled ->
+                            settingsViewModel.updateCloudSyncEnabled(enabled)
+                            if (enabled && authUser == null) {
+                                scope.launch {
+                                    snackbarHostState.showSnackbar("Sign in above to start syncing across devices.")
+                                }
+                            } else if (enabled) {
+                                CloudSyncScheduler.enqueueImmediateSync(context)
+                            }
+                        },
+                        onToggleSyncSecrets = { includeSecrets ->
+                            settingsViewModel.updateSyncEnvironmentSecrets(includeSecrets)
+                        },
+                        onSyncNow = {
+                            CloudSyncScheduler.enqueueImmediateSync(context)
+                            scope.launch {
+                                snackbarHostState.showSnackbar("Cloud sync scheduled")
+                            }
+                        },
+                        onDeleteMonitor = { monitorId ->
+                            scope.launch {
+                                appContainer.linkMonitorRepository.deleteMonitor(monitorId)
+                            }
+                        }
                     )
                 }
                 composable(Screen.Environments.route) {
@@ -605,7 +732,50 @@ fun AppNavigation() {
                                     duration = SnackbarDuration.Short
                                 )
                             }
+                        },
+                        onMonitorDaily = { domain, testUrl, expectedPackage, expectedSha256 ->
+                            if (!entitlementState.hasScheduledMonitors) {
+                                navigateToUpgrade()
+                            } else if (authUser == null) {
+                                scope.launch {
+                                    snackbarHostState.showSnackbar(
+                                        message = "Sign in from Settings to enable scheduled link monitors.",
+                                        duration = SnackbarDuration.Long
+                                    )
+                                }
+                            } else {
+                                scope.launch {
+                                    appContainer.linkMonitorRepository.upsertMonitor(
+                                        domain = domain,
+                                        testUrl = testUrl,
+                                        expectedPackage = expectedPackage,
+                                        expectedSha256 = expectedSha256
+                                    ).onSuccess { monitor ->
+                                        snackbarHostState.showSnackbar("Daily monitor enabled for ${monitor.domain}")
+                                    }.onFailure { err ->
+                                        snackbarHostState.showSnackbar(
+                                            err.localizedMessage ?: "Failed to create monitor",
+                                            duration = SnackbarDuration.Long
+                                        )
+                                    }
+                                }
+                            }
                         }
+                    )
+                }
+                composable(Screen.Upgrade.route) {
+                    UpgradeScreen(
+                        entitlementState = entitlementState,
+                        offers = billingOffers,
+                        onPurchaseProduct = { productId ->
+                            val hostActivity = activity ?: return@UpgradeScreen
+                            appContainer.entitlementRepository.launchPurchase(hostActivity, productId)
+                        },
+                        onRestorePurchases = {
+                            appContainer.entitlementRepository.restorePurchases()
+                        },
+                        onManageSubscription = openPlaySubscriptions,
+                        onNavigateBack = { navController.navigateUp() }
                     )
                 }
                 composable(

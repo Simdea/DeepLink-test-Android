@@ -14,7 +14,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.Subscriptions
+import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material.icons.sharp.Download
 import androidx.compose.material.icons.sharp.Upload
 import androidx.compose.material3.AlertDialog
@@ -24,7 +31,9 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
@@ -41,9 +50,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
+import com.simdea.deeplinktester.core.billing.EntitlementState
+import com.simdea.deeplinktester.core.billing.EntitlementTier
 import com.simdea.deeplinktester.core.model.DeepLinkBundleV2
 import com.simdea.deeplinktester.data.Collection
 import com.simdea.deeplinktester.data.preferences.ThemeOption
+import com.simdea.deeplinktester.monitors.LinkMonitor
+import com.simdea.deeplinktester.sync.AuthUser
 
 data class ExportBundleOptions(
     val selectedCollectionIds: Set<Int>? = null,
@@ -64,7 +77,22 @@ fun SettingsScreen(
     onConfirmImport: (DeepLinkBundleV2) -> Unit = {},
     onDismissImport: () -> Unit = {},
     themeOption: ThemeOption,
-    onThemeOptionSelected: (ThemeOption) -> Unit
+    onThemeOptionSelected: (ThemeOption) -> Unit,
+    entitlementState: EntitlementState = EntitlementState.FREE,
+    authUser: AuthUser? = null,
+    cloudSyncEnabled: Boolean = false,
+    syncEnvironmentSecrets: Boolean = false,
+    monitors: List<LinkMonitor> = emptyList(),
+    onOpenUpgrade: () -> Unit = {},
+    onRestorePurchases: () -> Unit = {},
+    onManageSubscription: () -> Unit = {},
+    onSignInWithGoogle: () -> Unit = {},
+    onSignInWithGitHub: () -> Unit = {},
+    onSignOut: () -> Unit = {},
+    onToggleCloudSync: (Boolean) -> Unit = {},
+    onToggleSyncSecrets: (Boolean) -> Unit = {},
+    onSyncNow: () -> Unit = {},
+    onDeleteMonitor: (String) -> Unit = {}
 ) {
     var showExportDialog by remember { mutableStateOf(false) }
 
@@ -184,7 +212,287 @@ fun SettingsScreen(
                     )
                 }
             }
+
+            Spacer(modifier = Modifier.height(24.dp))
+
+            Text(
+                text = "PLANS & BILLING",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(bottom = 8.dp)
+            )
+            Card {
+                Column {
+                    val tierSummary = when (entitlementState.tier) {
+                        EntitlementTier.FREE -> "Free (OSS + Ads) — Tap to remove ads or unlock Pro"
+                        EntitlementTier.SUPPORTER -> "Supporter (Ad-Free) — Tap to view Pro features"
+                        EntitlementTier.PRO -> {
+                            val quota = "${entitlementState.aiMonthlyQuotaUsed}/${entitlementState.aiMonthlyQuotaLimit} AI calls used"
+                            "Pro Active • $quota"
+                        }
+                        EntitlementTier.TEAM -> "Team Plan Active"
+                    }
+                    SettingsActionRow(
+                        title = if (entitlementState.tier == EntitlementTier.FREE) {
+                            "Upgrade to Supporter / Pro"
+                        } else {
+                            "Current Plan: ${entitlementState.tier.name.lowercase().replaceFirstChar(Char::titlecase)}"
+                        },
+                        subtitle = tierSummary,
+                        icon = Icons.Default.WorkspacePremium,
+                        onClick = onOpenUpgrade
+                    )
+                    HorizontalDivider()
+                    SettingsActionRow(
+                        title = "Restore Purchases",
+                        subtitle = "Re-check Google Play receipts & entitlements",
+                        icon = Icons.Default.Restore,
+                        onClick = onRestorePurchases
+                    )
+                    HorizontalDivider()
+                    SettingsActionRow(
+                        title = "Manage Subscription",
+                        subtitle = "Open Google Play Subscriptions",
+                        icon = Icons.Default.Subscriptions,
+                        onClick = onManageSubscription
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(24.dp))
+
+            Text(
+                text = "ACCOUNT & CLOUD SYNC",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(bottom = 8.dp)
+            )
+            Card {
+                Column {
+                    if (authUser == null) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(Icons.Default.AccountCircle, contentDescription = null)
+                                Column {
+                                    Text(
+                                        text = "Not signed in",
+                                        style = MaterialTheme.typography.bodyLarge
+                                    )
+                                    Text(
+                                        text = "Free tier works 100% offline. Sign in to sync Pro collections & monitors across devices.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.secondary
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = onSignInWithGoogle,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Google")
+                                }
+                                OutlinedButton(
+                                    onClick = onSignInWithGitHub,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("GitHub")
+                                }
+                            }
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(Icons.Default.AccountCircle, contentDescription = null)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = authUser.displayName?.takeIf { it.isNotBlank() }
+                                        ?: authUser.email
+                                        ?: "Signed-in User",
+                                    style = MaterialTheme.typography.bodyLarge
+                                )
+                                authUser.email?.let { email ->
+                                    Text(
+                                        text = email,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.secondary
+                                    )
+                                }
+                            }
+                            TextButton(onClick = onSignOut) {
+                                Text("Sign Out")
+                            }
+                        }
+                    }
+
+                    HorizontalDivider()
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                if (entitlementState.hasCloudSync) {
+                                    onToggleCloudSync(!cloudSyncEnabled)
+                                } else {
+                                    onOpenUpgrade()
+                                }
+                            }
+                            .padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(Icons.Default.CloudSync, contentDescription = null)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Firestore Cloud Sync", style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                text = if (entitlementState.hasCloudSync) {
+                                    "Sync collections, links & environments across devices"
+                                } else {
+                                    "Pro feature — tap to upgrade"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.secondary
+                            )
+                        }
+                        Switch(
+                            checked = cloudSyncEnabled && entitlementState.hasCloudSync,
+                            onCheckedChange = { checked ->
+                                if (entitlementState.hasCloudSync) {
+                                    onToggleCloudSync(checked)
+                                } else {
+                                    onOpenUpgrade()
+                                }
+                            }
+                        )
+                    }
+
+                    if (entitlementState.hasCloudSync) {
+                        HorizontalDivider()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onToggleSyncSecrets(!syncEnvironmentSecrets) }
+                                .padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Include Secret Variable Values",
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                                Text(
+                                    text = "When off (recommended), isSecret environment values stay local-only.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.secondary
+                                )
+                            }
+                            Switch(
+                                checked = syncEnvironmentSecrets,
+                                onCheckedChange = onToggleSyncSecrets
+                            )
+                        }
+
+                        if (authUser != null && cloudSyncEnabled) {
+                            HorizontalDivider()
+                            SettingsActionRow(
+                                title = "Sync Now",
+                                subtitle = "Push local changes and pull latest cloud updates",
+                                icon = Icons.Default.Sync,
+                                onClick = onSyncNow
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (monitors.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(24.dp))
+                Text(
+                    text = "SCHEDULED LINK MONITORS",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
+                Card {
+                    Column {
+                        monitors.forEachIndexed { index, monitor ->
+                            if (index > 0) HorizontalDivider()
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = monitor.domain,
+                                        style = MaterialTheme.typography.bodyLarge
+                                    )
+                                    Text(
+                                        text = "${monitor.frequency.name} • Status: ${monitor.lastStatus.name}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.secondary
+                                    )
+                                }
+                                IconButton(onClick = { onDeleteMonitor(monitor.id) }) {
+                                    Icon(
+                                        imageVector = Icons.Default.Delete,
+                                        contentDescription = "Remove Monitor"
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
+    }
+}
+
+@Composable
+private fun SettingsActionRow(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Icon(imageVector = icon, contentDescription = null)
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.secondary
+            )
+        }
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null
+        )
     }
 }
 

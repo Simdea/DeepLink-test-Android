@@ -13,10 +13,24 @@ class SettingsViewModel(
 ) : ViewModel() {
 
     val themeOptionFlow = userPreferencesRepository.themeOptionFlow
+    val cloudSyncEnabledFlow = userPreferencesRepository.cloudSyncEnabledFlow
+    val syncEnvironmentSecretsFlow = userPreferencesRepository.syncEnvironmentSecretsFlow
 
     fun updateThemeOption(themeOption: ThemeOption) {
         viewModelScope.launch {
             userPreferencesRepository.updateThemeOption(themeOption)
+        }
+    }
+
+    fun updateCloudSyncEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            userPreferencesRepository.setCloudSyncEnabled(enabled)
+        }
+    }
+
+    fun updateSyncEnvironmentSecrets(includeSecrets: Boolean) {
+        viewModelScope.launch {
+            userPreferencesRepository.setSyncEnvironmentSecrets(includeSecrets)
         }
     }
 
