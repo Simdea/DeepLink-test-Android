@@ -146,4 +146,76 @@ class CollectionBundleCodecTest {
     fun `rejects blank input`() {
         codec.decode("   ")
     }
+
+    @Test
+    fun `encode strips secret variable values by default when includeSecrets is false`() {
+        val bundle = DeepLinkBundleV2(
+            schemaVersion = 2,
+            exportedAt = "2026-12-15T16:00:00Z",
+            environments = listOf(
+                EnvironmentSpec(
+                    name = "Staging",
+                    variables = listOf(
+                        EnvironmentVariableSpec(key = "host", value = "staging.example.com", isSecret = false),
+                        EnvironmentVariableSpec(key = "auth_token", value = "super-secret-token", isSecret = true)
+                    )
+                )
+            )
+        )
+
+        val encoded = codec.encode(bundle)
+        assertTrue(!encoded.contains("super-secret-token"))
+
+        val decoded = codec.decode(encoded)
+        val env = decoded.environments.single()
+        assertEquals("staging.example.com", env.variables[0].value)
+        assertEquals("", env.variables[1].value)
+        assertTrue(env.variables[1].isSecret)
+    }
+
+    @Test
+    fun `encode preserves secret variable values when includeSecrets is true`() {
+        val bundle = DeepLinkBundleV2(
+            schemaVersion = 2,
+            exportedAt = "2026-12-15T16:00:00Z",
+            environments = listOf(
+                EnvironmentSpec(
+                    name = "Staging",
+                    variables = listOf(
+                        EnvironmentVariableSpec(key = "host", value = "staging.example.com", isSecret = false),
+                        EnvironmentVariableSpec(key = "auth_token", value = "super-secret-token", isSecret = true)
+                    )
+                )
+            )
+        )
+
+        val encoded = codec.encode(bundle, includeSecrets = true)
+        assertTrue(encoded.contains("super-secret-token"))
+
+        val decoded = codec.decode(encoded)
+        assertEquals(bundle, decoded)
+    }
+
+    @Test
+    fun `decodes v2 JSON when optional environments list is omitted`() {
+        val v2WithoutEnvironments = """
+            {
+              "schemaVersion": 2,
+              "collections": [
+                {
+                  "name": "Smoke",
+                  "items": [
+                    { "title": "Home", "uri": "myapp://home" }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val decoded = codec.decode(v2WithoutEnvironments)
+        assertEquals(2, decoded.schemaVersion)
+        assertTrue(decoded.environments.isEmpty())
+        assertEquals(1, decoded.collections.size)
+        assertEquals("myapp://home", decoded.collections.single().items.single().uri)
+    }
 }

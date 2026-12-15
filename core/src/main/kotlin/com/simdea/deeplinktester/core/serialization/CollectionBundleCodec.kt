@@ -18,11 +18,31 @@ import kotlinx.serialization.json.decodeFromJsonElement
 class CollectionBundleCodec(
     private val json: Json = defaultJson
 ) {
-    fun encode(bundle: DeepLinkBundleV2): String {
+    fun encode(
+        bundle: DeepLinkBundleV2,
+        includeSecrets: Boolean = false
+    ): String {
         require(bundle.schemaVersion == DeepLinkBundleV2.CURRENT_SCHEMA_VERSION) {
             "Expected schemaVersion ${DeepLinkBundleV2.CURRENT_SCHEMA_VERSION}, got ${bundle.schemaVersion}"
         }
-        return json.encodeToString(DeepLinkBundleV2.serializer(), bundle)
+        val payload = if (includeSecrets) bundle else stripSecrets(bundle)
+        return json.encodeToString(DeepLinkBundleV2.serializer(), payload)
+    }
+
+    /**
+     * Returns a copy of [bundle] with all `isSecret = true` variable values cleared to `""`.
+     */
+    fun stripSecrets(bundle: DeepLinkBundleV2): DeepLinkBundleV2 {
+        if (bundle.environments.isEmpty()) return bundle
+        return bundle.copy(
+            environments = bundle.environments.map { env ->
+                env.copy(
+                    variables = env.variables.map { variable ->
+                        if (variable.isSecret) variable.copy(value = "") else variable
+                    }
+                )
+            }
+        )
     }
 
     fun decode(rawJson: String): DeepLinkBundleV2 {
