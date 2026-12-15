@@ -1,0 +1,681 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// This security rules file assumes the following Cloud Firestore data structures
+// used by DeepLink Tester (Android client + Firebase Cloud Functions Admin SDK):
+//
+// 1. Collection: users/{uid}/entitlement
+//    Document ID: current
+//    Access: Owner read-only; writes exclusively via Firebase Admin SDK
+//            (verifyPlayPurchase, handlePlayRtdn).
+//    Fields:
+//      - tier: string ("FREE" | "SUPPORTER" | "PRO" | "TEAM")
+//      - status: string ("ACTIVE" | "GRACE_PERIOD" | "CANCELED" | "EXPIRED" | "REVOKED")
+//      - productId: string | null
+//      - purchaseTokenHash: string | null
+//      - expiresAtEpochMs: number | null
+//      - aiMonthlyQuotaLimit: int
+//      - updatedAtEpochMs: number
+//      - updatedAt: timestamp
+//
+// 2. Collection: users/{uid}/usage
+//    Document ID: {monthKey} (UTC YYYY-MM, e.g. "2026-12")
+//    Access: Owner read-only; writes exclusively via Firebase Admin SDK
+//            (consumeAiQuota).
+//    Fields:
+//      - aiCalls: int
+//      - limit: int
+//      - updatedAtEpochMs: number
+//
+// 3. Collection: playPurchaseTokens
+//    Document ID: {tokenHash} (SHA-256 hex digest of Google Play purchase token)
+//    Access: Deny all client reads and writes; Admin SDK lookup table only.
+//    Fields:
+//      - uid: string
+//      - productId: string
+//      - productType: string ("inapp" | "subs")
+//      - updatedAtEpochMs: number
+//
+// 4. Collection: users/{uid}/collections
+//    Document ID: {collectionId} (client UUID)
+//    Access: Owner read/create/update/delete with strict schema validation.
+//    Fields:
+//      - name: string (required, 1..200 chars)
+//      - updatedAt: int (required, epoch ms >= 0)
+//      - deletedAt: int | null (optional/nullable, epoch ms >= 0)
+//
+// 5. Collection: users/{uid}/deeplinks
+//    Document ID: {deeplinkId} (client UUID)
+//    Access: Owner read/create/update/delete with strict schema validation.
+//    Fields:
+//      - title: string (required, 0..500 chars)
+//      - uri: string (required, 1..4096 chars; supports custom schemes & https)
+//      - intentConfig: string | null (optional/nullable JSON string, 0..16384 chars)
+//      - collectionIds: list<string> (required, max 100 entries)
+//      - isFavorite: bool (required)
+//      - timestamp: int (required, epoch ms >= 0)
+//      - updatedAt: int (required, epoch ms >= 0)
+//      - deletedAt: int | null (optional/nullable, epoch ms >= 0)
+//
+// 6. Collection: users/{uid}/environments
+//    Document ID: {envId} (client UUID)
+//    Access: Owner read/create/update/delete with strict schema validation.
+//    Fields:
+//      - name: string (required, 1..200 chars)
+//      - variables: list<map{key: string(1..200), value: string(0..8192), isSecret: bool}> (required, max 200 entries)
+//      - createdAt: int (required, epoch ms >= 0)
+//      - updatedAt: int (required, epoch ms >= 0)
+//      - deletedAt: int | null (optional/nullable, epoch ms >= 0)
+//
+// 7. Collection: users/{uid}/monitors
+//    Document ID: {monitorId} (deterministic UUID from normalized domain)
+//    Access: Owner read/create/update/delete with field-level protection so
+//            clients cannot forge HEALTHY/DEGRADED/BROKEN status or lastCheckedAt.
+//            Note: LinkMonitorRepository.upsertMonitor() resets lastStatus to
+//            "UNKNOWN", lastCheckedAt to null, and lastError to null on upsert.
+//    Fields:
+//      - domain: string (required, immutable after create, 1..253 chars)
+//      - expectedPackage: string | null (optional/nullable, 1..255 chars)
+//      - expectedSha256: string | null (optional/nullable, 1..128 chars)
+//      - testUrl: string (required, http/https URL, <= 2048 chars)
+//      - frequency: string (required, "DAILY" | "HOURLY")
+//      - lastStatus: string (required, "UNKNOWN" | "HEALTHY" | "DEGRADED" | "BROKEN";
+//                    client create must be "UNKNOWN"; client update may only reset
+//                    to "UNKNOWN" with null lastCheckedAt/lastError or leave unchanged)
+//      - lastCheckedAt: int | null (optional/nullable, epoch ms >= 0; Admin SDK managed)
+//      - lastError: string | null (optional/nullable, 0..2048 chars; Admin SDK managed)
+//      - updatedAt: int (required, epoch ms >= 0)
+//
+// 8. Collection: users/{uid}/devices
+//    Document ID: {tokenHash} (SHA-256 prefix of FCM token)
+//    Access: Owner read/create/update/delete with strict schema validation.
+//    Fields:
+//      - fcmToken: string (required, 1..4096 chars)
+//      - platform: string (required, "android" | "ios")
+//      - updatedAt: timestamp (required, e.g. FieldValue.serverTimestamp())
+//
+// 9. Collection: workspaces/{workspaceId}
+//    Document ID: {workspaceId} (slug or UUID)
+//    Access: Workspace members read-only; create/delete Admin SDK only
+//            (handleStripeWebhook). OWNER may update non-billing fields
+//            (name, updatedAtEpochMs) only.
+//    Fields:
+//      - id: string (optional, immutable, 1..128 chars)
+//      - name: string (required, 1..120 chars)
+//      - plan: string (required, immutable, "FREE" | "TEAM")
+//      - seatLimit: int (required, immutable, >= 1)
+//      - activeSeats: int (optional, immutable, >= 0)
+//      - ownerUid: string (required, immutable, 1..128 chars)
+//      - billingStatus: string (required, immutable, "ACTIVE" | "TRIALING" | "PAST_DUE" | "CANCELED")
+//      - stripeCustomerId: string | null (optional/nullable, immutable, 1..128 chars)
+//      - stripeSubscriptionId: string | null (optional/nullable, immutable, 1..128 chars)
+//      - updatedAtEpochMs: int (required, epoch ms >= 0)
+//
+// 10. Collection: workspaces/{workspaceId}/members/{memberUid}
+//     Document ID: {memberUid} (Firebase Auth UID)
+//     Access: Workspace members read-only; writes exclusively via Firebase Admin SDK
+//             (manageWorkspaceMember, handleStripeWebhook) to enforce seat limits.
+//     Fields:
+//       - uid: string (required, 1..128 chars)
+//       - role: string (required, "OWNER" | "EDITOR" | "TESTER")
+//       - email: string | null (optional/nullable)
+//       - displayName: string | null (optional/nullable)
+//       - addedAtEpochMs: int (required, epoch ms >= 0)
+//
+// 11. Collection: workspaces/{workspaceId}/collections/{collectionId}
+//     Document ID: {collectionId} (slug or UUID)
+//     Access: Workspace members read, OR public read when isPublicSheet == true
+//             (for shareable /sheet/:workspaceId/:collectionId QR Test Sheets);
+//             OWNER or EDITOR create/update/delete with strict schema validation.
+//     Fields:
+//       - id: string (optional, must equal collectionId if present, 1..128 chars)
+//       - name: string (required, 1..200 chars)
+//       - description: string | null (optional/nullable, 0..2000 chars)
+//       - isPublicSheet: bool (optional)
+//       - links: list<map{id, title, uri, notes?, platforms, updatedAt}> (required, max 200 entries)
+//       - updatedAt: int (required, epoch ms >= 0)
+//
+// 12. Collection: workspaces/{workspaceId}/environments/{envId}
+//     Document ID: {envId} (slug or UUID)
+//     Access: Workspace members read-only; OWNER or EDITOR create/update/delete
+//             with strict schema validation (protects secret variables).
+//     Fields:
+//       - id: string (optional, must equal envId if present, 1..128 chars)
+//       - name: string (required, 1..200 chars)
+//       - variables: list<map{key, value, isSecret}> (required, max 200 entries)
+//       - createdAt: int (optional, immutable once set, epoch ms >= 0)
+//       - updatedAt: int (required, epoch ms >= 0)
+//       - deletedAt: int | null (optional/nullable, epoch ms >= 0)
+//
+// 13. Collection: workspaces/{workspaceId}/testRuns/{runId}
+//     Document ID: {runId} (UUID)
+//     Access: Workspace members read; OWNER, EDITOR, or TESTER create/update
+//             (with executedByUid == request.auth.uid); OWNER or EDITOR delete.
+//     Fields:
+//       - id: string (optional, must equal runId if present, 1..128 chars)
+//       - executedByUid: string (required, immutable, must equal request.auth.uid)
+//       - collectionId: string (required, immutable, 1..128 chars)
+//       - collectionName: string (optional, 1..200 chars)
+//       - environmentId: string | null (optional/nullable, 1..128 chars)
+//       - environmentName: string | null (optional/nullable, 1..200 chars)
+//       - deviceModel: string (optional, 1..120 chars)
+//       - osVersion: string (optional, 1..64 chars)
+//       - appVersion: string (optional, 1..64 chars)
+//       - platform: string (optional, "android" | "ios" | "web")
+//       - status: string (optional, "RUNNING" | "COMPLETED" | "ABORTED")
+//       - startedAt: int (required, immutable, epoch ms >= 0)
+//       - completedAt: int | null (optional/nullable, epoch ms >= 0)
+//       - updatedAt: int (optional, epoch ms >= 0)
+//       - items: list<map{...}> (required, max 200 entries)
+//       - notes: string | null (optional/nullable, 0..4000 chars)
+//       - totalCount, passCount, failCount, blockedCount, skippedCount: int (optional, 0..200)
+//
+// Note: Parent users/{uid} documents are intentionally unused; subcollections
+// are scoped directly under users/{uid}/... and users/{uid} itself is denied.
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the request is authenticated
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if the authenticated user owns the path scoped by userId
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Check if the authenticated user owns an existing document via its uid field
+    function isDocOwner() {
+      return isAuthenticated() && request.auth.uid == resource.data.uid;
+    }
+
+    // Verify uid field (when present) matches caller on create
+    function uidUnchanged() {
+      return !('uid' in request.resource.data) ||
+             request.resource.data.uid == request.auth.uid;
+    }
+
+    // Ensure uid field (when present) is not modified on update
+    function uidNotModified() {
+      return !('uid' in request.resource.data) ||
+             request.resource.data.uid == resource.data.uid;
+    }
+
+    // Validate required fields exist
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    // Validate that the document contains only allowed fields
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // Validate that specified immutable fields were not modified on update
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // Validate string field length bounds
+    function validStringLength(field, minLen, maxLen) {
+      return request.resource.data[field] is string &&
+             request.resource.data[field].size() >= minLen &&
+             request.resource.data[field].size() <= maxLen;
+    }
+
+    // Validate arbitrary string value length bounds
+    function isValidStringValue(val, minLen, maxLen) {
+      return val is string &&
+             val.size() >= minLen &&
+             val.size() <= maxLen;
+    }
+
+    // Validate optional or nullable string field length bounds
+    function isValidOptionalNullableString(data, field, minLen, maxLen) {
+      return !(field in data) ||
+             data[field] == null ||
+             (data[field] is string &&
+              data[field].size() >= minLen &&
+              data[field].size() <= maxLen);
+    }
+
+    // Validate HTTP(S) URL format with length bound
+    function isValidUrl(url) {
+      return url is string &&
+             url.size() <= 2048 &&
+             (url.matches('^https://.*') || url.matches('^http://.*'));
+    }
+
+    // Validate non-negative integer epoch millisecond timestamp
+    function isValidEpochMs(val) {
+      return val is int && val >= 0;
+    }
+
+    // Validate optional or nullable non-negative integer epoch ms timestamp
+    function isValidOptionalNullableEpochMs(data, field) {
+      return !(field in data) ||
+             data[field] == null ||
+             (data[field] is int && data[field] >= 0);
+    }
+
+    // Workspace RBAC helpers
+    function memberDoc(workspaceId) {
+      return get(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid));
+    }
+
+    function isWorkspaceMember(workspaceId) {
+      return isAuthenticated() &&
+             exists(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid));
+    }
+
+    function workspaceRole(workspaceId) {
+      return isWorkspaceMember(workspaceId) ? memberDoc(workspaceId).data.role : null;
+    }
+
+    function isWorkspaceOwner(workspaceId) {
+      return workspaceRole(workspaceId) == 'OWNER';
+    }
+
+    function isWorkspaceEditorOrOwner(workspaceId) {
+      return workspaceRole(workspaceId) in ['OWNER', 'EDITOR'];
+    }
+
+    function isWorkspaceParticipant(workspaceId) {
+      return isWorkspaceMember(workspaceId) &&
+             memberDoc(workspaceId).data.role in ['OWNER', 'EDITOR', 'TESTER'];
+    }
+
+    // Compact optional/nullable value validators (keeps CEL expression count low)
+    function isOptStr(val, maxLen) {
+      return val == null || (val is string && val.size() <= maxLen);
+    }
+
+    function isOptNonEmptyStr(val, maxLen) {
+      return val == null || (val is string && val.size() >= 1 && val.size() <= maxLen);
+    }
+
+    function isOptEpochMs(val) {
+      return val == null || (val is int && val >= 0);
+    }
+
+    function isValidCount(val) {
+      return val is int && val >= 0 && val <= 200;
+    }
+
+    // ===============================================================
+    // Domain Validators (Used in BOTH create and update)
+    // ===============================================================
+
+    function isValidCollection(data) {
+      return hasOnlyAllowedFields(['name', 'updatedAt', 'deletedAt']) &&
+             hasRequiredFields(['name', 'updatedAt']) &&
+             isValidStringValue(data.name, 1, 200) &&
+             isValidEpochMs(data.updatedAt) &&
+             isValidOptionalNullableEpochMs(data, 'deletedAt');
+    }
+
+    function isValidDeeplink(data) {
+      return hasOnlyAllowedFields([
+               'title', 'uri', 'intentConfig', 'collectionIds',
+               'isFavorite', 'timestamp', 'updatedAt', 'deletedAt'
+             ]) &&
+             hasRequiredFields([
+               'title', 'uri', 'collectionIds',
+               'isFavorite', 'timestamp', 'updatedAt'
+             ]) &&
+             isValidStringValue(data.title, 0, 500) &&
+             isValidStringValue(data.uri, 1, 4096) &&
+             isValidOptionalNullableString(data, 'intentConfig', 0, 16384) &&
+             data.collectionIds is list &&
+             data.collectionIds.size() <= 100 &&
+             (data.collectionIds.size() == 0 || isValidStringValue(data.collectionIds[0], 1, 128)) &&
+             data.isFavorite is bool &&
+             isValidEpochMs(data.timestamp) &&
+             isValidEpochMs(data.updatedAt) &&
+             isValidOptionalNullableEpochMs(data, 'deletedAt');
+    }
+
+    function isValidEnvironmentVariable(entry) {
+      return entry is map &&
+             entry.keys().hasOnly(['key', 'value', 'isSecret']) &&
+             entry.keys().hasAll(['key', 'value', 'isSecret']) &&
+             isValidStringValue(entry.key, 1, 200) &&
+             isValidStringValue(entry.value, 0, 8192) &&
+             entry.isSecret is bool;
+    }
+
+    function isValidEnvironment(data) {
+      return hasOnlyAllowedFields([
+               'name', 'variables', 'createdAt', 'updatedAt', 'deletedAt'
+             ]) &&
+             hasRequiredFields([
+               'name', 'variables', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidStringValue(data.name, 1, 200) &&
+             data.variables is list &&
+             data.variables.size() <= 200 &&
+             (data.variables.size() == 0 || isValidEnvironmentVariable(data.variables[0])) &&
+             isValidEpochMs(data.createdAt) &&
+             isValidEpochMs(data.updatedAt) &&
+             isValidOptionalNullableEpochMs(data, 'deletedAt');
+    }
+
+    function isValidMonitor(data) {
+      return hasOnlyAllowedFields([
+               'domain', 'expectedPackage', 'expectedSha256', 'testUrl',
+               'frequency', 'lastStatus', 'lastCheckedAt', 'lastError', 'updatedAt'
+             ]) &&
+             hasRequiredFields([
+               'domain', 'testUrl', 'frequency', 'lastStatus', 'updatedAt'
+             ]) &&
+             isValidStringValue(data.domain, 1, 253) &&
+             isValidOptionalNullableString(data, 'expectedPackage', 1, 255) &&
+             isValidOptionalNullableString(data, 'expectedSha256', 1, 128) &&
+             isValidUrl(data.testUrl) &&
+             data.frequency in ['DAILY', 'HOURLY'] &&
+             data.lastStatus in ['UNKNOWN', 'HEALTHY', 'DEGRADED', 'BROKEN'] &&
+             isValidOptionalNullableEpochMs(data, 'lastCheckedAt') &&
+             isValidOptionalNullableString(data, 'lastError', 0, 2048) &&
+             isValidEpochMs(data.updatedAt);
+    }
+
+    function isValidMonitorCreate(data) {
+      return data.lastStatus == 'UNKNOWN' &&
+             data.get('lastCheckedAt', null) == null &&
+             data.get('lastError', null) == null;
+    }
+
+    function isValidMonitorUpdate(newData, oldData) {
+      // Domain is tied to the deterministic document ID and cannot be mutated.
+      // Clients cannot forge HEALTHY/DEGRADED/BROKEN outcomes or check timestamps;
+      // they may only reset status to UNKNOWN (as LinkMonitorRepository.upsertMonitor does)
+      // or leave the Admin-SDK-written status fields untouched.
+      return newData.domain == oldData.domain &&
+             (
+               (
+                 newData.lastStatus == 'UNKNOWN' &&
+                 newData.get('lastCheckedAt', null) == null &&
+                 newData.get('lastError', null) == null
+               ) || (
+                 newData.lastStatus == oldData.lastStatus &&
+                 newData.get('lastCheckedAt', null) == oldData.get('lastCheckedAt', null) &&
+                 newData.get('lastError', null) == oldData.get('lastError', null)
+               )
+             );
+    }
+
+    function isValidDevice(data) {
+      return hasOnlyAllowedFields(['fcmToken', 'platform', 'updatedAt']) &&
+             hasRequiredFields(['fcmToken', 'platform', 'updatedAt']) &&
+             isValidStringValue(data.fcmToken, 1, 4096) &&
+             data.platform in ['android', 'ios'] &&
+             data.updatedAt is timestamp;
+    }
+
+    // Team Workspace Validators (Used in BOTH create and update where applicable)
+
+    function isValidWorkspace(data) {
+      return hasOnlyAllowedFields([
+               'id', 'name', 'plan', 'seatLimit', 'activeSeats', 'ownerUid',
+               'billingStatus', 'stripeCustomerId', 'stripeSubscriptionId',
+               'updatedAtEpochMs'
+             ]) &&
+             hasRequiredFields([
+               'name', 'plan', 'seatLimit', 'ownerUid',
+               'billingStatus', 'updatedAtEpochMs'
+             ]) &&
+             (!('id' in data) || isValidStringValue(data.id, 1, 128)) &&
+             isValidStringValue(data.name, 1, 120) &&
+             data.plan in ['FREE', 'TEAM'] &&
+             data.seatLimit is int && data.seatLimit >= 1 &&
+             (!('activeSeats' in data) || (data.activeSeats is int && data.activeSeats >= 0)) &&
+             isValidStringValue(data.ownerUid, 1, 128) &&
+             data.billingStatus in ['ACTIVE', 'TRIALING', 'PAST_DUE', 'CANCELED'] &&
+             isValidOptionalNullableString(data, 'stripeCustomerId', 1, 128) &&
+             isValidOptionalNullableString(data, 'stripeSubscriptionId', 1, 128) &&
+             isValidEpochMs(data.updatedAtEpochMs);
+    }
+
+    function isValidTeamLinkItem(item) {
+      return item is map &&
+             item.keys().hasOnly([
+               'id', 'title', 'uri', 'notes', 'platforms', 'updatedAt'
+             ]) &&
+             item.keys().hasAll(['id', 'title', 'uri', 'platforms', 'updatedAt']) &&
+             isValidStringValue(item.id, 1, 128) &&
+             isValidStringValue(item.title, 0, 500) &&
+             isValidStringValue(item.uri, 1, 4096) &&
+             isValidOptionalNullableString(item, 'notes', 0, 2000) &&
+             item.platforms is list &&
+             item.platforms.size() <= 2 &&
+             (item.platforms.size() == 0 || item.platforms[0] in ['android', 'ios']) &&
+             (item.platforms.size() < 2 || item.platforms[1] in ['android', 'ios']) &&
+             isValidEpochMs(item.updatedAt);
+    }
+
+    function isValidTeamCollection(data, collectionId) {
+      return hasOnlyAllowedFields([
+               'id', 'name', 'description', 'isPublicSheet', 'links', 'updatedAt'
+             ]) &&
+             hasRequiredFields(['name', 'links', 'updatedAt']) &&
+             (!('id' in data) || (isValidStringValue(data.id, 1, 128) && data.id == collectionId)) &&
+             isValidStringValue(data.name, 1, 200) &&
+             isValidOptionalNullableString(data, 'description', 0, 2000) &&
+             (!('isPublicSheet' in data) || data.isPublicSheet is bool) &&
+             data.links is list &&
+             data.links.size() <= 200 &&
+             (data.links.size() == 0 || isValidTeamLinkItem(data.links[0])) &&
+             isValidEpochMs(data.updatedAt);
+    }
+
+    function isValidTeamEnvironment(data, envId) {
+      return hasOnlyAllowedFields([
+               'id', 'name', 'variables', 'createdAt', 'updatedAt', 'deletedAt'
+             ]) &&
+             hasRequiredFields(['name', 'variables', 'updatedAt']) &&
+             (!('id' in data) || (isValidStringValue(data.id, 1, 128) && data.id == envId)) &&
+             isValidStringValue(data.name, 1, 200) &&
+             data.variables is list &&
+             data.variables.size() <= 200 &&
+             (data.variables.size() == 0 || isValidEnvironmentVariable(data.variables[0])) &&
+             (!('createdAt' in data) || isValidEpochMs(data.createdAt)) &&
+             isValidEpochMs(data.updatedAt) &&
+             isValidOptionalNullableEpochMs(data, 'deletedAt');
+    }
+
+    function isValidTestRunItem(item) {
+      return item is map &&
+             item.keys().hasOnly([
+               'id', 'orderIndex', 'deeplinkId', 'title', 'originalUri',
+               'resolvedUri', 'status', 'resolvedPackage', 'resolvedComponent',
+               'launchError', 'notes', 'screenshotUri', 'checkedAt'
+             ]) &&
+             item.keys().hasAll(['title', 'status']) &&
+             isOptNonEmptyStr(item.get('id', null), 128) &&
+             (item.get('orderIndex', 0) is int && item.get('orderIndex', 0) >= 0 && item.get('orderIndex', 0) <= 1000) &&
+             isOptNonEmptyStr(item.get('deeplinkId', null), 128) &&
+             (item.title is string && item.title.size() <= 500) &&
+             isOptNonEmptyStr(item.get('originalUri', null), 4096) &&
+             isOptNonEmptyStr(item.get('resolvedUri', null), 4096) &&
+             item.status in ['PASS', 'FAIL', 'BLOCKED', 'SKIPPED'] &&
+             isOptNonEmptyStr(item.get('resolvedPackage', null), 255) &&
+             isOptNonEmptyStr(item.get('resolvedComponent', null), 500) &&
+             isOptStr(item.get('launchError', null), 2048) &&
+             isOptStr(item.get('notes', null), 2000) &&
+             isOptNonEmptyStr(item.get('screenshotUri', null), 2048) &&
+             isOptEpochMs(item.get('checkedAt', null));
+    }
+
+    function isValidTestRun(data, runId) {
+      return hasOnlyAllowedFields([
+               'id', 'executedByUid', 'collectionId', 'collectionName',
+               'environmentId', 'environmentName', 'deviceModel', 'osVersion',
+               'appVersion', 'platform', 'status', 'startedAt', 'completedAt',
+               'updatedAt', 'items', 'notes', 'totalCount', 'passCount',
+               'failCount', 'blockedCount', 'skippedCount'
+             ]) &&
+             hasRequiredFields(['executedByUid', 'collectionId', 'startedAt', 'items']) &&
+             (!('id' in data) || (data.id is string && data.id == runId && data.id.size() >= 1 && data.id.size() <= 128)) &&
+             isValidStringValue(data.executedByUid, 1, 128) &&
+             isValidStringValue(data.collectionId, 1, 128) &&
+             isOptNonEmptyStr(data.get('collectionName', null), 200) &&
+             isOptNonEmptyStr(data.get('environmentId', null), 128) &&
+             isOptNonEmptyStr(data.get('environmentName', null), 200) &&
+             isOptNonEmptyStr(data.get('deviceModel', null), 120) &&
+             isOptNonEmptyStr(data.get('osVersion', null), 64) &&
+             isOptNonEmptyStr(data.get('appVersion', null), 64) &&
+             data.get('platform', 'android') in ['android', 'ios', 'web'] &&
+             data.get('status', 'RUNNING') in ['RUNNING', 'COMPLETED', 'ABORTED'] &&
+             isValidEpochMs(data.startedAt) &&
+             isOptEpochMs(data.get('completedAt', null)) &&
+             isOptEpochMs(data.get('updatedAt', null)) &&
+             data.items is list &&
+             data.items.size() <= 200 &&
+             (data.items.size() == 0 || isValidTestRunItem(data.items[0])) &&
+             isOptStr(data.get('notes', null), 4000) &&
+             isValidCount(data.get('totalCount', 0)) &&
+             isValidCount(data.get('passCount', 0)) &&
+             isValidCount(data.get('failCount', 0)) &&
+             isValidCount(data.get('blockedCount', 0)) &&
+             isValidCount(data.get('skippedCount', 0));
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // 1. User entitlements: owner read-only; Admin SDK write-only
+    match /users/{uid}/entitlement/current {
+      allow read: if isOwner(uid);
+      allow write: if false;
+    }
+
+    // 2. Monthly Managed AI usage counters: owner read-only; Admin SDK write-only
+    match /users/{uid}/usage/{monthKey} {
+      allow read: if isOwner(uid);
+      allow write: if false;
+    }
+
+    // 3. Play purchase token index: Admin SDK lookup table only
+    match /playPurchaseTokens/{tokenHash} {
+      allow read, write: if false;
+    }
+
+    // 4. Synced deep link collections
+    match /users/{uid}/collections/{collectionId} {
+      allow read: if isOwner(uid);
+      allow create: if isOwner(uid) && isValidCollection(request.resource.data);
+      allow update: if isOwner(uid) && isValidCollection(request.resource.data);
+      allow delete: if isOwner(uid);
+    }
+
+    // 5. Synced deep links
+    match /users/{uid}/deeplinks/{deeplinkId} {
+      allow read: if isOwner(uid);
+      allow create: if isOwner(uid) && isValidDeeplink(request.resource.data);
+      allow update: if isOwner(uid) && isValidDeeplink(request.resource.data);
+      allow delete: if isOwner(uid);
+    }
+
+    // 6. Synced environment profiles & variables
+    match /users/{uid}/environments/{envId} {
+      allow read: if isOwner(uid);
+      allow create: if isOwner(uid) && isValidEnvironment(request.resource.data);
+      allow update: if isOwner(uid) && isValidEnvironment(request.resource.data);
+      allow delete: if isOwner(uid);
+    }
+
+    // 7. Scheduled App Links / AASA health monitors
+    match /users/{uid}/monitors/{monitorId} {
+      allow read: if isOwner(uid);
+      allow create: if isOwner(uid) &&
+                    isValidMonitor(request.resource.data) &&
+                    isValidMonitorCreate(request.resource.data);
+      allow update: if isOwner(uid) &&
+                    isValidMonitor(request.resource.data) &&
+                    isValidMonitorUpdate(request.resource.data, resource.data);
+      allow delete: if isOwner(uid);
+    }
+
+    // 8. Registered FCM push notification devices
+    match /users/{uid}/devices/{tokenHash} {
+      allow read: if isOwner(uid);
+      allow create: if isOwner(uid) && isValidDevice(request.resource.data);
+      allow update: if isOwner(uid) && isValidDevice(request.resource.data);
+      allow delete: if isOwner(uid);
+    }
+
+    // 9. Team Workspaces: members read; Admin SDK creates/deletes; OWNER updates name/updatedAtEpochMs only
+    match /workspaces/{workspaceId} {
+      allow read: if isWorkspaceMember(workspaceId);
+      allow create, delete: if false;
+      allow update: if isWorkspaceOwner(workspaceId) &&
+                    isValidWorkspace(request.resource.data) &&
+                    request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'updatedAtEpochMs']) &&
+                    areImmutableFieldsUnchanged([
+                      'id', 'plan', 'seatLimit', 'activeSeats', 'ownerUid',
+                      'billingStatus', 'stripeCustomerId', 'stripeSubscriptionId'
+                    ]);
+    }
+
+    // 10. Workspace members: workspace members read; Admin SDK write-only (seat-limit enforced)
+    match /workspaces/{workspaceId}/members/{memberUid} {
+      allow read: if isWorkspaceMember(workspaceId);
+      allow write: if false;
+    }
+
+    // 11. Workspace shared collections & shareable QR Test Sheets
+    match /workspaces/{workspaceId}/collections/{collectionId} {
+      allow read: if isWorkspaceMember(workspaceId) ||
+                     resource.data.isPublicSheet == true;
+      allow create: if isWorkspaceEditorOrOwner(workspaceId) &&
+                    isValidTeamCollection(request.resource.data, collectionId);
+      allow update: if isWorkspaceEditorOrOwner(workspaceId) &&
+                    isValidTeamCollection(request.resource.data, collectionId);
+      allow delete: if isWorkspaceEditorOrOwner(workspaceId);
+    }
+
+    // 12. Workspace shared environments (secrets restricted to workspace members)
+    match /workspaces/{workspaceId}/environments/{envId} {
+      allow read: if isWorkspaceMember(workspaceId);
+      allow create: if isWorkspaceEditorOrOwner(workspaceId) &&
+                    isValidTeamEnvironment(request.resource.data, envId);
+      allow update: if isWorkspaceEditorOrOwner(workspaceId) &&
+                    isValidTeamEnvironment(request.resource.data, envId) &&
+                    (!('createdAt' in resource.data) ||
+                     request.resource.data.get('createdAt', null) == resource.data.createdAt);
+      allow delete: if isWorkspaceEditorOrOwner(workspaceId);
+    }
+
+    // 13. Workspace batch QA test runs
+    match /workspaces/{workspaceId}/testRuns/{runId} {
+      allow read: if isWorkspaceMember(workspaceId);
+      allow create: if isWorkspaceParticipant(workspaceId) &&
+                    isValidTestRun(request.resource.data, runId) &&
+                    request.resource.data.executedByUid == request.auth.uid;
+      allow update: if isWorkspaceParticipant(workspaceId) &&
+                    isValidTestRun(request.resource.data, runId) &&
+                    request.resource.data.executedByUid == request.auth.uid &&
+                    request.resource.data.executedByUid == resource.data.executedByUid &&
+                    request.resource.data.startedAt == resource.data.startedAt &&
+                    request.resource.data.collectionId == resource.data.collectionId;
+      allow delete: if isWorkspaceEditorOrOwner(workspaceId);
+    }
+
+    // 14. Default deny-all fallback
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
