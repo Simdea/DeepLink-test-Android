@@ -1,90 +1,136 @@
 package com.simdea.deeplinktester.ui.history
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.ui.res.stringResource
-import com.simdea.deeplinktester.R
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.simdea.deeplinktester.data.Collection
 import com.simdea.deeplinktester.data.Deeplink
+import com.simdea.deeplinktester.data.DeeplinkWithCollections
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HistoryScreen(
-    history: List<Deeplink>,
+    history: List<DeeplinkWithCollections>,
+    collections: List<Collection>,
+    showOnlyFavorites: Boolean,
+    searchQuery: String,
+    selectedCollectionId: Int?,
+    onItemClick: (Int) -> Unit,
+    onToggleShowOnlyFavorites: () -> Unit,
+    onSearchQueryChanged: (String) -> Unit,
+    onCollectionSelected: (Int?) -> Unit,
     onRetry: (Deeplink) -> Unit,
-    onRemove: (Deeplink) -> Unit
+    onRemove: (Deeplink) -> Unit,
+    onToggleFavorite: (Deeplink) -> Unit,
+    onAddCollection: (String) -> Unit,
+    onAddDeeplinkToCollection: (Int, Int) -> Unit,
+    onRemoveDeeplinkFromCollection: (Int, Int) -> Unit,
+    snackbarHostState: SnackbarHostState
 ) {
-    var showDialog by remember { mutableStateOf<Deeplink?>(null) }
-
-    showDialog?.let { deeplinkToRemove ->
-        AlertDialog(
-            onDismissRequest = { showDialog = null },
-            title = { Text(stringResource(R.string.remove_deeplink_dialog_title)) },
-            text = { Text(stringResource(R.string.remove_deeplink_dialog_text)) },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onRemove(deeplinkToRemove)
-                        showDialog = null
-                    }
-                ) {
-                    Text(stringResource(R.string.remove_button))
-                }
-            },
-            dismissButton = {
-                Button(onClick = { showDialog = null }) {
-                    Text(stringResource(R.string.cancel_button))
-                }
-            }
-        )
-    }
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp)
-    ) {
-        items(history) { deeplink ->
-            HistoryItem(
-                deeplink = deeplink,
-                onRetry = { onRetry(deeplink) },
-                onRemove = { showDialog = deeplink }
+    val scope = rememberCoroutineScope()
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("History & Favorites") }
             )
-            Spacer(modifier = Modifier.height(8.dp))
         }
-    }
-}
-
-@Composable
-fun HistoryItem(
-    deeplink: Deeplink,
-    onRetry: () -> Unit,
-    onRemove: () -> Unit
-) {
-    Card(
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
+    ) { paddingValues ->
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+                .fillMaxSize()
+                .padding(paddingValues)
+                .consumeWindowInsets(paddingValues)
+                .imePadding()
         ) {
-            Text(
-                text = deeplink.deeplink,
-                modifier = Modifier.weight(1f)
-            )
-            Row {
-                Button(onClick = onRetry) {
-                    Text(stringResource(R.string.retry_button))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = onSearchQueryChanged,
+                    modifier = Modifier.weight(1f),
+                    placeholder = { Text("Search history...") },
+                    leadingIcon = {
+                        Icon(Icons.Default.Search, contentDescription = "Search")
+                    },
+                    singleLine = true
+                )
+                Spacer(modifier = Modifier.width(16.dp))
+                Text("Favorites")
+                Switch(
+                    checked = showOnlyFavorites,
+                    onCheckedChange = { onToggleShowOnlyFavorites() },
+                    modifier = Modifier.padding(start = 8.dp)
+                )
+            }
+
+            if (history.isEmpty()) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(
+                            imageVector = Icons.Default.History,
+                            contentDescription = "No History",
+                            modifier = Modifier.size(64.dp),
+                            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+                        )
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Text(
+                            text = "Your tested deeplinks will appear here!",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                        )
+                    }
                 }
-                Spacer(modifier = Modifier.width(8.dp))
-                Button(onClick = onRemove) {
-                    Text(stringResource(R.string.remove_button))
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    items(
+                        items = history,
+                        key = { item -> item.deeplink.id }
+                    ) { item ->
+                        HistoryItem(
+                            item = item,
+                            onClick = { onItemClick(item.deeplink.id) },
+                            onRetry = { onRetry(item.deeplink) },
+                            onRemove = {
+                                onRemove(item.deeplink)
+                                scope.launch {
+                                    snackbarHostState.showSnackbar("Deeplink removed from history")
+                                }
+                            },
+                            onToggleFavorite = {
+                                onToggleFavorite(item.deeplink)
+                                scope.launch {
+                                    snackbarHostState.showSnackbar(
+                                        if (item.deeplink.isFavorite) "Removed from favorites" else "Added to favorites"
+                                    )
+                                }
+                            }
+                        )
+                    }
                 }
             }
         }

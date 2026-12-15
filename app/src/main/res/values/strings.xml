@@ -1,7 +1,10 @@
 <resources>
     <string name="app_name">DeepLinkTester</string>
-    <string name="main_screen_title">Main</string>
+    <string name="main_screen_title">Tester</string>
     <string name="history_screen_title">History</string>
+    <string name="collections_screen_title">Collections</string>
+    <string name="collection_details_screen_title">Collection Details</string>
+    <string name="details_screen_title">Deeplink Details</string>
     <string name="deeplink_label">DeepLink</string>
     <string name="open_deeplink_button">Open DeepLink</string>
     <string name="remove_deeplink_dialog_title">Remove Deeplink</string>
@@ -10,4 +13,9 @@
     <string name="cancel_button">Cancel</string>
     <string name="retry_button">Retry</string>
     <string name="activity_not_found_error">No app found to handle this deeplink.</string>
+    <string name="qr_scanner_title">QR Scanner</string>
+    <string name="parameter_editor_title">Parameter Editor</string>
+    <string name="invalid_uri_error">Invalid URI format</string>
+    <string name="settings_screen_title">Settings</string>
+    <string name="onboarding_screen_title">Onboarding</string>
 </resources>
