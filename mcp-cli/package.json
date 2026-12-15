@@ -1,0 +1,53 @@
+{
+  "name": "deeplink-tester-mcp",
+  "version": "1.0.0",
+  "description": "Open-source MCP server & CLI companion for launching, validating, tracing, and testing Android & iOS deep links.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "deeplink-tester-mcp": "./dist/index.js",
+    "deeplink-tester": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit",
+    "start": "node ./dist/index.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.25.0",
+    "commander": "^13.1.0",
+    "fast-xml-parser": "^5.0.0",
+    "ws": "^8.18.0",
+    "zod": "^3.25.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/ws": "^8.5.14",
+    "typescript": "^5.8.0",
+    "vitest": "^3.1.0"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "deeplink",
+    "android",
+    "app-links",
+    "universal-links",
+    "assetlinks",
+    "aasa",
+    "adb",
+    "cli"
+  ]
+}
