@@ -53,6 +53,7 @@ import com.simdea.deeplinktester.core.ai.GeneratedTestSuite
 import com.simdea.deeplinktester.core.ai.TestCaseCategory
 import com.simdea.deeplinktester.core.ai.TestSuiteGenerationInput
 import com.simdea.deeplinktester.core.ai.TestSuiteInputMode
+import com.simdea.deeplinktester.data.Collection
 import com.simdea.deeplinktester.ui.theme.Red
 
 /**
@@ -70,7 +71,8 @@ fun AiSuiteGeneratorSheet(
     onSaveToCollection: (collectionName: String, selectedCases: List<GeneratedTestCase>) -> Unit,
     onConfigureByok: () -> Unit = {},
     onUpgradePro: () -> Unit = {},
-    onAcceptCloudConsent: () -> Unit = {}
+    onAcceptCloudConsent: () -> Unit = {},
+    existingCollections: List<Collection> = emptyList()
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var selectedMode by rememberSaveable { mutableStateOf(TestSuiteInputMode.PROMPT) }
@@ -261,10 +263,32 @@ fun AiSuiteGeneratorSheet(
                 OutlinedTextField(
                     value = editableCollectionName,
                     onValueChange = { editableCollectionName = it },
-                    label = { Text("Collection Name") },
+                    label = { Text("Collection Name (new or existing)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+
+                if (existingCollections.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "Or save into an existing collection:",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        existingCollections.forEach { existing ->
+                            FilterChip(
+                                selected = editableCollectionName.trim().equals(existing.name, ignoreCase = true),
+                                onClick = { editableCollectionName = existing.name },
+                                label = { Text(existing.name) }
+                            )
+                        }
+                    }
+                }
 
                 Spacer(modifier = Modifier.height(10.dp))
 

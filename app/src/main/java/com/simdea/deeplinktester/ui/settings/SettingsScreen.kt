@@ -50,6 +50,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
+import com.simdea.deeplinktester.ai.AiPreferences
+import com.simdea.deeplinktester.ai.ByokProviderType
+import com.simdea.deeplinktester.ai.NanoAvailability
 import com.simdea.deeplinktester.core.billing.EntitlementState
 import com.simdea.deeplinktester.core.billing.EntitlementTier
 import com.simdea.deeplinktester.core.model.DeepLinkBundleV2
@@ -57,6 +60,7 @@ import com.simdea.deeplinktester.data.Collection
 import com.simdea.deeplinktester.data.preferences.ThemeOption
 import com.simdea.deeplinktester.monitors.LinkMonitor
 import com.simdea.deeplinktester.sync.AuthUser
+import com.simdea.deeplinktester.ui.ai.AiSettingsSection
 
 data class ExportBundleOptions(
     val selectedCollectionIds: Set<Int>? = null,
@@ -92,7 +96,15 @@ fun SettingsScreen(
     onToggleCloudSync: (Boolean) -> Unit = {},
     onToggleSyncSecrets: (Boolean) -> Unit = {},
     onSyncNow: () -> Unit = {},
-    onDeleteMonitor: (String) -> Unit = {}
+    onDeleteMonitor: (String) -> Unit = {},
+    aiPreferences: AiPreferences = AiPreferences(),
+    maskedByokKeyPreview: String? = null,
+    nanoAvailability: NanoAvailability = NanoAvailability.UNAVAILABLE,
+    onSaveByokConfig: (ByokProviderType, String, String, String?) -> Unit = { _, _, _, _ -> },
+    onClearByokKey: () -> Unit = {},
+    onTogglePreferOnDeviceOffline: (Boolean) -> Unit = {},
+    onDownloadGeminiNano: () -> Unit = {},
+    onToggleCloudDisclosure: (Boolean) -> Unit = {}
 ) {
     var showExportDialog by remember { mutableStateOf(false) }
 
@@ -258,6 +270,27 @@ fun SettingsScreen(
                     )
                 }
             }
+
+            Spacer(modifier = Modifier.height(24.dp))
+
+            Text(
+                text = "AI COPILOT",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(bottom = 8.dp)
+            )
+            AiSettingsSection(
+                preferences = aiPreferences,
+                isProEntitled = entitlementState.hasManagedAi,
+                maskedByokKeyPreview = maskedByokKeyPreview,
+                nanoAvailability = nanoAvailability,
+                onSaveByokConfig = onSaveByokConfig,
+                onClearByokKey = onClearByokKey,
+                onTogglePreferOnDeviceOffline = onTogglePreferOnDeviceOffline,
+                onDownloadGeminiNano = onDownloadGeminiNano,
+                onToggleCloudDisclosure = onToggleCloudDisclosure,
+                onUpgradeProClick = onOpenUpgrade
+            )
 
             Spacer(modifier = Modifier.height(24.dp))
 

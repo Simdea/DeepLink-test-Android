@@ -3,6 +3,13 @@ package com.simdea.deeplinktester.ui.diagnostics
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.simdea.deeplinktester.ai.AiCopilotException
+import com.simdea.deeplinktester.ai.AiPreferencesStore
+import com.simdea.deeplinktester.core.ai.AiCopilotService
+import com.simdea.deeplinktester.core.ai.AiPromptBuilder
+import com.simdea.deeplinktester.core.ai.AiTaskType
+import com.simdea.deeplinktester.core.ai.DiagnosticContext
+import com.simdea.deeplinktester.core.ai.DiagnosticExplanation
 import com.simdea.deeplinktester.core.diagnostics.AasaValidationResult
 import com.simdea.deeplinktester.core.diagnostics.AasaValidator
 import com.simdea.deeplinktester.core.diagnostics.AssetLinksValidationResult
@@ -12,7 +19,9 @@ import com.simdea.deeplinktester.core.diagnostics.DecodedAttribution
 import com.simdea.deeplinktester.core.diagnostics.RedirectTraceResult
 import com.simdea.deeplinktester.core.diagnostics.RedirectTracer
 import com.simdea.deeplinktester.core.diagnostics.UserAgentPreset
+import com.simdea.deeplinktester.core.model.IntentConfig
 import com.simdea.deeplinktester.core.network.HttpInspectorClient
+import com.simdea.deeplinktester.core.template.EnvironmentVariableValue
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -44,7 +53,13 @@ data class DiagnosticsUiState(
     val aasaResult: AasaValidationResult? = null,
     val errorMessage: String? = null,
     val showRawAssetLinksJson: Boolean = false,
-    val showRawAasaJson: Boolean = false
+    val showRawAasaJson: Boolean = false,
+    val launchError: String? = null,
+    val intentConfig: IntentConfig = IntentConfig(),
+    val isExplainingWithAi: Boolean = false,
+    val aiExplanation: DiagnosticExplanation? = null,
+    val aiError: Throwable? = null,
+    val showCloudDisclosureDialog: Boolean = false
 ) {
     val isBusy: Boolean
         get() = isTracing || isValidatingDomain
@@ -53,17 +68,25 @@ data class DiagnosticsUiState(
 class DiagnosticsViewModel(
     httpClient: HttpInspectorClient,
     initialUrl: String? = null,
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    initialLaunchError: String? = null,
+    initialIntentConfig: IntentConfig = IntentConfig(),
+    private val aiCopilotService: AiCopilotService? = null,
+    private val aiPreferencesStore: AiPreferencesStore? = null,
+    private val secretVariablesProvider: () -> Map<String, EnvironmentVariableValue> = { emptyMap() }
 ) : ViewModel() {
 
     private val redirectTracer = RedirectTracer(httpClient)
     private val assetLinksValidator = AssetLinksValidator(httpClient)
     private val aasaValidator = AasaValidator(httpClient)
+    private var lastDiagnosticNotes: String? = null
 
     private val _uiState = MutableStateFlow(
         DiagnosticsUiState(
             urlInput = initialUrl.orEmpty(),
-            attribution = initialUrl?.takeIf { it.isNotBlank() }?.let { AttributionDecoder.decode(it) }
+            attribution = initialUrl?.takeIf { it.isNotBlank() }?.let { AttributionDecoder.decode(it) },
+            launchError = initialLaunchError,
+            intentConfig = initialIntentConfig
         )
     )
     val uiState: StateFlow<DiagnosticsUiState> = _uiState.asStateFlow()
@@ -139,6 +162,85 @@ class DiagnosticsViewModel(
         runDomainValidation(raw)
     }
 
+    fun explainWithAi(diagnosticNotes: String? = null) {
+        lastDiagnosticNotes = diagnosticNotes
+        val service = aiCopilotService
+        if (service == null) {
+            _uiState.update {
+                it.copy(
+                    isExplainingWithAi = false,
+                    aiError = AiCopilotException.ProviderNotConfiguredException(AiTaskType.DIAGNOSE_FAILURE)
+                )
+            }
+            return
+        }
+
+        val state = _uiState.value
+        val secrets = secretVariablesProvider()
+        val rawContext = DiagnosticContext(
+            uri = state.urlInput.trim(),
+            intentConfig = state.intentConfig,
+            launchError = state.launchError,
+            expectedPackageName = state.expectedPackageName.takeIf { it.isNotBlank() },
+            expectedSha256 = state.expectedSha256.takeIf { it.isNotBlank() },
+            expectedBundleId = state.expectedBundleId.takeIf { it.isNotBlank() },
+            redirectTrace = state.traceResult,
+            assetLinks = state.assetLinksResult,
+            aasa = state.aasaResult,
+            attribution = state.attribution,
+            diagnosticNotes = diagnosticNotes,
+            secretVariables = secrets
+        )
+        val redactedContext = AiPromptBuilder.redactDiagnosticContext(rawContext, secrets)
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isExplainingWithAi = true,
+                    aiError = null,
+                    showCloudDisclosureDialog = false
+                )
+            }
+            val result = withContext(ioDispatcher) {
+                service.diagnoseFailure(redactedContext)
+            }
+            result.onSuccess { explanation ->
+                _uiState.update {
+                    it.copy(
+                        isExplainingWithAi = false,
+                        aiExplanation = explanation,
+                        aiError = null,
+                        showCloudDisclosureDialog = false
+                    )
+                }
+            }.onFailure { error ->
+                _uiState.update {
+                    it.copy(
+                        isExplainingWithAi = false,
+                        aiError = error,
+                        showCloudDisclosureDialog = error is AiCopilotException.CloudConsentRequiredException
+                    )
+                }
+            }
+        }
+    }
+
+    fun retryExplainWithAi() {
+        explainWithAi(lastDiagnosticNotes)
+    }
+
+    fun acceptCloudDisclosureAndRetry() {
+        viewModelScope.launch {
+            aiPreferencesStore?.setHasAcceptedCloudDisclosure(true)
+            _uiState.update { it.copy(showCloudDisclosureDialog = false) }
+            explainWithAi(lastDiagnosticNotes)
+        }
+    }
+
+    fun dismissCloudDisclosure() {
+        _uiState.update { it.copy(showCloudDisclosureDialog = false) }
+    }
+
     private fun runTrace(targetUrl: String) {
         val ua = _uiState.value.selectedUserAgent
         viewModelScope.launch {
@@ -192,12 +294,23 @@ class DiagnosticsViewModel(
 
     class Factory(
         private val httpClient: HttpInspectorClient,
-        private val initialUrl: String? = null
+        private val initialUrl: String? = null,
+        private val initialLaunchError: String? = null,
+        private val aiCopilotService: AiCopilotService? = null,
+        private val aiPreferencesStore: AiPreferencesStore? = null,
+        private val secretVariablesProvider: () -> Map<String, EnvironmentVariableValue> = { emptyMap() }
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
             if (modelClass.isAssignableFrom(DiagnosticsViewModel::class.java)) {
-                return DiagnosticsViewModel(httpClient = httpClient, initialUrl = initialUrl) as T
+                return DiagnosticsViewModel(
+                    httpClient = httpClient,
+                    initialUrl = initialUrl,
+                    initialLaunchError = initialLaunchError,
+                    aiCopilotService = aiCopilotService,
+                    aiPreferencesStore = aiPreferencesStore,
+                    secretVariablesProvider = secretVariablesProvider
+                ) as T
             }
             throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
         }

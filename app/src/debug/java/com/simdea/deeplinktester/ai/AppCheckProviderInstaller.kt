@@ -12,15 +12,22 @@ import java.util.concurrent.atomic.AtomicBoolean
 object AppCheckProviderInstaller {
     private val initialized = AtomicBoolean(false)
 
+    fun install(context: Context) {
+        ensureInstalled(context)
+    }
+
     fun ensureInstalled(context: Context) {
-        if (initialized.compareAndSet(false, true)) {
+        if (initialized.get()) return
+        runCatching {
             val appContext = context.applicationContext
-            if (FirebaseApp.getApps(appContext).isEmpty()) {
-                FirebaseApp.initializeApp(appContext)
+            val firebaseApp = FirebaseApp.getApps(appContext).firstOrNull()
+                ?: FirebaseApp.initializeApp(appContext)
+                ?: return@runCatching
+            if (initialized.compareAndSet(false, true)) {
+                FirebaseAppCheck.getInstance(firebaseApp).installAppCheckProviderFactory(
+                    DebugAppCheckProviderFactory.getInstance()
+                )
             }
-            FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
-                DebugAppCheckProviderFactory.getInstance()
-            )
         }
     }
 }

@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ManageSearch
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
@@ -27,6 +28,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.StarOutline
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -63,6 +65,8 @@ import com.simdea.deeplinktester.data.Deeplink
 import com.simdea.deeplinktester.data.DeeplinkWithCollections
 import com.simdea.deeplinktester.data.EnvironmentWithVariables
 import com.simdea.deeplinktester.platform.HandlerPreviewResult
+import com.simdea.deeplinktester.ui.ai.AiAuditSheet
+import com.simdea.deeplinktester.ui.ai.AiCloudDisclosureDialog
 import com.simdea.deeplinktester.ui.composables.AddToCollectionDialog
 import com.simdea.deeplinktester.ui.composables.EnvironmentSelectorChip
 import com.simdea.deeplinktester.ui.composables.ImportAdbCommandDialog
@@ -73,6 +77,7 @@ import com.simdea.deeplinktester.ui.composables.UriEditor
 import com.simdea.deeplinktester.ui.composables.copyAdbCommandToClipboard
 import com.simdea.deeplinktester.ui.composables.readClipboardText
 import com.simdea.deeplinktester.ui.environments.EnvironmentsViewModel
+import com.simdea.deeplinktester.ui.main.AiAuditUiState
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -96,7 +101,15 @@ fun DetailsScreen(
     onSelectEnvironment: (Int?) -> Unit = {},
     onManageEnvironments: () -> Unit = {},
     onDefineVariable: ((key: String, value: String, isSecret: Boolean) -> Unit)? = null,
-    onInspect: ((String) -> Unit)? = null
+    onInspect: ((String) -> Unit)? = null,
+    onAuditLink: ((String, IntentConfig) -> Unit)? = null,
+    auditState: AiAuditUiState = AiAuditUiState(),
+    onDismissAudit: () -> Unit = {},
+    onRetryAudit: () -> Unit = {},
+    onAcceptAuditCloudConsent: () -> Unit = {},
+    onDismissAuditCloudConsent: () -> Unit = {},
+    onConfigureByok: () -> Unit = {},
+    onUpgradePro: () -> Unit = {}
 ) {
     val deeplink = deeplinkWithCollections.deeplink
     var title by remember { mutableStateOf(deeplink.title) }
@@ -139,6 +152,34 @@ fun DetailsScreen(
                 showMessage("Imported ADB command")
             },
             context = context
+        )
+    }
+
+    if (auditState.showCloudDisclosureDialog) {
+        AiCloudDisclosureDialog(
+            onConfirm = onAcceptAuditCloudConsent,
+            onDismiss = onDismissAuditCloudConsent
+        )
+    }
+
+    if (auditState.isVisible) {
+        AiAuditSheet(
+            auditedUrl = auditState.auditedUrl,
+            report = auditState.report,
+            isLoading = auditState.isLoading,
+            error = auditState.error,
+            onDismiss = onDismissAudit,
+            onRetry = onRetryAudit,
+            onConfigureByok = {
+                onDismissAudit()
+                onConfigureByok()
+            },
+            onUpgradePro = {
+                onDismissAudit()
+                onUpgradePro()
+            },
+            onAcceptCloudConsent = onAcceptAuditCloudConsent,
+            onCopiedSummary = { showMessage("Audit summary copied") }
         )
     }
 
@@ -260,6 +301,17 @@ fun DetailsScreen(
                                     openImportDialog()
                                 }
                             )
+                            if (onAuditLink != null) {
+                                DropdownMenuItem(
+                                    text = { Text("Audit Link (AI)") },
+                                    leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null) },
+                                    enabled = fullUri.isNotBlank(),
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        onAuditLink(fullUri.trim(), intentConfig)
+                                    }
+                                )
+                            }
                             DropdownMenuItem(
                                 text = { Text("Delete") },
                                 leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null) },
@@ -387,6 +439,25 @@ fun DetailsScreen(
                 Spacer(modifier = Modifier.weight(1f))
             } else {
                 Spacer(modifier = Modifier.height(8.dp))
+            }
+
+            if (onAuditLink != null && fullUri.isNotBlank()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    AssistChip(
+                        onClick = { onAuditLink(fullUri.trim(), intentConfig) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.AutoAwesome,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        label = { Text("Audit Link") }
+                    )
+                }
             }
 
             Row(

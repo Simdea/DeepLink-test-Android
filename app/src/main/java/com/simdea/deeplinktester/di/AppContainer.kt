@@ -2,6 +2,13 @@ package com.simdea.deeplinktester.di
 
 import android.content.Context
 import androidx.lifecycle.ViewModelProvider
+import com.simdea.deeplinktester.ai.AiPreferencesRepository
+import com.simdea.deeplinktester.ai.AiRouter
+import com.simdea.deeplinktester.ai.AndroidNetworkConnectivityChecker
+import com.simdea.deeplinktester.ai.ByokAiProvider
+import com.simdea.deeplinktester.ai.ByokKeyStore
+import com.simdea.deeplinktester.ai.FirebaseAiProvider
+import com.simdea.deeplinktester.ai.GeminiNanoProvider
 import com.simdea.deeplinktester.billing.BillingManager
 import com.simdea.deeplinktester.billing.EntitlementRepository
 import com.simdea.deeplinktester.core.diagnostics.AasaValidator
@@ -10,6 +17,7 @@ import com.simdea.deeplinktester.core.diagnostics.AttributionDecoder
 import com.simdea.deeplinktester.core.diagnostics.RedirectTracer
 import com.simdea.deeplinktester.core.network.HttpInspectorClient
 import com.simdea.deeplinktester.core.serialization.CollectionBundleCodec
+import com.simdea.deeplinktester.core.template.EnvironmentVariableValue
 import com.simdea.deeplinktester.data.AppDatabase
 import com.simdea.deeplinktester.data.DeeplinkDao
 import com.simdea.deeplinktester.data.EnvironmentDao
@@ -39,9 +47,19 @@ interface AppContainer {
     val billingManager: BillingManager
     val entitlementRepository: EntitlementRepository
     val linkMonitorRepository: LinkMonitorRepository
+    val aiPreferencesRepository: AiPreferencesRepository
+    val byokKeyStore: ByokKeyStore
+    val byokAiProvider: ByokAiProvider
+    val geminiNanoProvider: GeminiNanoProvider
+    val firebaseAiProvider: FirebaseAiProvider
+    val aiRouter: AiRouter
 
     fun environmentsViewModelFactory(): ViewModelProvider.Factory
-    fun diagnosticsViewModelFactory(initialUrl: String? = null): ViewModelProvider.Factory
+    fun diagnosticsViewModelFactory(
+        initialUrl: String? = null,
+        initialLaunchError: String? = null,
+        secretVariablesProvider: () -> Map<String, EnvironmentVariableValue> = { emptyMap() }
+    ): ViewModelProvider.Factory
 }
 
 class DefaultAppContainer(context: Context) : AppContainer {
@@ -114,15 +132,61 @@ class DefaultAppContainer(context: Context) : AppContainer {
         LinkMonitorRepository(authRepository)
     }
 
+    override val aiPreferencesRepository: AiPreferencesRepository by lazy {
+        AiPreferencesRepository(appContext)
+    }
+
+    override val byokKeyStore: ByokKeyStore by lazy {
+        ByokKeyStore(appContext)
+    }
+
+    override val byokAiProvider: ByokAiProvider by lazy {
+        ByokAiProvider(
+            keyStore = byokKeyStore,
+            preferencesStore = aiPreferencesRepository
+        )
+    }
+
+    override val geminiNanoProvider: GeminiNanoProvider by lazy {
+        GeminiNanoProvider()
+    }
+
+    override val firebaseAiProvider: FirebaseAiProvider by lazy {
+        FirebaseAiProvider(
+            context = appContext,
+            entitlementChecker = entitlementRepository
+        )
+    }
+
+    override val aiRouter: AiRouter by lazy {
+        AiRouter(
+            entitlementChecker = entitlementRepository,
+            preferencesStore = aiPreferencesRepository,
+            byokKeyStore = byokKeyStore,
+            firebaseAiProvider = firebaseAiProvider,
+            byokAiProvider = byokAiProvider,
+            geminiNanoProvider = geminiNanoProvider,
+            connectivityChecker = AndroidNetworkConnectivityChecker(appContext)
+        )
+    }
+
     override fun environmentsViewModelFactory(): ViewModelProvider.Factory =
         EnvironmentsViewModel.provideFactory(
             environmentDao = environmentDao,
             preferences = userPreferencesRepository
         )
 
-    override fun diagnosticsViewModelFactory(initialUrl: String?): ViewModelProvider.Factory =
+    override fun diagnosticsViewModelFactory(
+        initialUrl: String?,
+        initialLaunchError: String?,
+        secretVariablesProvider: () -> Map<String, EnvironmentVariableValue>
+    ): ViewModelProvider.Factory =
         DiagnosticsViewModel.Factory(
             httpClient = httpInspectorClient,
-            initialUrl = initialUrl
+            initialUrl = initialUrl,
+            initialLaunchError = initialLaunchError,
+            aiCopilotService = aiRouter,
+            aiPreferencesStore = aiPreferencesRepository,
+            secretVariablesProvider = secretVariablesProvider
         )
 }

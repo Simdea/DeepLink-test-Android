@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
@@ -15,14 +16,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.simdea.deeplinktester.core.ai.GeneratedTestCase
+import com.simdea.deeplinktester.core.ai.TestSuiteGenerationInput
 import com.simdea.deeplinktester.data.Collection
 import com.simdea.deeplinktester.data.CollectionWithDeeplinkCount
 import com.simdea.deeplinktester.data.EnvironmentWithVariables
+import com.simdea.deeplinktester.ui.ai.AiCloudDisclosureDialog
+import com.simdea.deeplinktester.ui.ai.AiSuiteGeneratorSheet
 import com.simdea.deeplinktester.ui.composables.DeleteCollectionDialog
 import com.simdea.deeplinktester.ui.composables.EditCollectionDialog
 import com.simdea.deeplinktester.ui.composables.EnvironmentSelectorChip
 import com.simdea.deeplinktester.ui.composables.NewCollectionDialog
 import com.simdea.deeplinktester.ui.composables.PrimaryButton
+import com.simdea.deeplinktester.ui.history.AiSuiteGeneratorUiState
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -38,7 +44,16 @@ fun CollectionsScreen(
     environments: List<EnvironmentWithVariables> = emptyList(),
     activeEnvironment: EnvironmentWithVariables? = null,
     onSelectEnvironment: (Int?) -> Unit = {},
-    onManageEnvironments: () -> Unit = {}
+    onManageEnvironments: () -> Unit = {},
+    aiSuiteState: AiSuiteGeneratorUiState = AiSuiteGeneratorUiState(),
+    onOpenAiSuiteGenerator: () -> Unit = {},
+    onDismissAiSuiteGenerator: () -> Unit = {},
+    onGenerateTestSuite: (TestSuiteGenerationInput) -> Unit = {},
+    onSaveGeneratedSuite: (collectionName: String, selectedCases: List<GeneratedTestCase>) -> Unit = { _, _ -> },
+    onConfigureByok: () -> Unit = {},
+    onUpgradePro: () -> Unit = {},
+    onAcceptSuiteCloudConsent: () -> Unit = {},
+    onDismissSuiteCloudConsent: () -> Unit = {}
 ) {
     var showNewCollectionDialog by remember { mutableStateOf(false) }
     var collectionToEdit by remember { mutableStateOf<Collection?>(null) }
@@ -86,6 +101,34 @@ fun CollectionsScreen(
         )
     }
 
+    if (aiSuiteState.showCloudDisclosureDialog) {
+        AiCloudDisclosureDialog(
+            onConfirm = onAcceptSuiteCloudConsent,
+            onDismiss = onDismissSuiteCloudConsent
+        )
+    }
+
+    if (aiSuiteState.isSheetOpen) {
+        AiSuiteGeneratorSheet(
+            generatedSuite = aiSuiteState.generatedSuite,
+            isGenerating = aiSuiteState.isGenerating,
+            error = aiSuiteState.error,
+            onDismiss = onDismissAiSuiteGenerator,
+            onGenerate = onGenerateTestSuite,
+            onSaveToCollection = onSaveGeneratedSuite,
+            onConfigureByok = {
+                onDismissAiSuiteGenerator()
+                onConfigureByok()
+            },
+            onUpgradePro = {
+                onDismissAiSuiteGenerator()
+                onUpgradePro()
+            },
+            onAcceptCloudConsent = onAcceptSuiteCloudConsent,
+            existingCollections = collections.map { it.collection }
+        )
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -103,6 +146,12 @@ fun CollectionsScreen(
                         onSelectEnvironment = onSelectEnvironment,
                         onManageEnvironments = onManageEnvironments
                     )
+                    IconButton(onClick = onOpenAiSuiteGenerator) {
+                        Icon(
+                            imageVector = Icons.Default.AutoAwesome,
+                            contentDescription = "Generate Suite with AI"
+                        )
+                    }
                 }
             )
         },
@@ -126,13 +175,28 @@ fun CollectionsScreen(
                 onValueChange = onSearchQueryChanged,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(16.dp),
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
                 placeholder = { Text("Search collections") },
                 leadingIcon = {
                     Icon(Icons.Default.Search, contentDescription = "Search")
                 },
                 singleLine = true
             )
+
+            FilledTonalButton(
+                onClick = onOpenAiSuiteGenerator,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.AutoAwesome,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Generate Suite with AI")
+            }
 
             if (collections.isEmpty()) {
                 Box(

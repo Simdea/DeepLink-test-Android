@@ -65,6 +65,7 @@ fun AiSettingsSection(
     onTogglePreferOnDeviceOffline: (Boolean) -> Unit,
     onDownloadGeminiNano: () -> Unit = {},
     onResetCloudConsent: () -> Unit = {},
+    onToggleCloudDisclosure: ((Boolean) -> Unit)? = null,
     onUpgradeProClick: () -> Unit = {}
 ) {
     var selectedType by rememberSaveable(preferences.byokProviderType) {
@@ -299,7 +300,33 @@ fun AiSettingsSection(
                 }
             }
 
-            if (preferences.hasAcceptedCloudDisclosure) {
+            if (onToggleCloudDisclosure != null) {
+                Spacer(modifier = Modifier.height(14.dp))
+                HorizontalDivider()
+                Spacer(modifier = Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Cloud AI Privacy Disclosure",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = "Allow sending redacted URIs & headers to Gemini via Firebase AI Logic.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = preferences.hasAcceptedCloudDisclosure,
+                        onCheckedChange = onToggleCloudDisclosure
+                    )
+                }
+            } else if (preferences.hasAcceptedCloudDisclosure) {
                 Spacer(modifier = Modifier.height(8.dp))
                 TextButton(onClick = onResetCloudConsent) {
                     Text("Reset Cloud AI Privacy Notice")

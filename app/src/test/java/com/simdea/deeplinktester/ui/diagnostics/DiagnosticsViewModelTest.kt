@@ -1,11 +1,27 @@
 package com.simdea.deeplinktester.ui.diagnostics
 
+import com.simdea.deeplinktester.ai.AiCopilotException
+import com.simdea.deeplinktester.ai.AiPreferences
+import com.simdea.deeplinktester.ai.AiPreferencesStore
+import com.simdea.deeplinktester.ai.ByokProviderType
+import com.simdea.deeplinktester.core.ai.AiCopilotService
+import com.simdea.deeplinktester.core.ai.AiProviderTier
+import com.simdea.deeplinktester.core.ai.AttributionAuditInput
+import com.simdea.deeplinktester.core.ai.AttributionAuditReport
+import com.simdea.deeplinktester.core.ai.DiagnosticContext
+import com.simdea.deeplinktester.core.ai.DiagnosticExplanation
+import com.simdea.deeplinktester.core.ai.GeneratedTestSuite
+import com.simdea.deeplinktester.core.ai.TestSuiteGenerationInput
 import com.simdea.deeplinktester.core.diagnostics.CheckStatus
 import com.simdea.deeplinktester.core.diagnostics.UserAgentPreset
 import com.simdea.deeplinktester.core.network.HttpInspectorClient
 import com.simdea.deeplinktester.core.network.HttpResponseSnapshot
+import com.simdea.deeplinktester.core.template.EnvironmentVariableValue
+import com.simdea.deeplinktester.core.template.TemplateResolver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -126,5 +142,70 @@ class DiagnosticsViewModelTest {
 
         assertTrue(vm.uiState.value.errorMessage?.isNotBlank() == true)
         assertNull(vm.uiState.value.traceResult)
+    }
+
+    @Test
+    fun `explainWithAi redacts secrets passes full diagnostic context and handles cloud consent`() = runTest {
+        var capturedContext: DiagnosticContext? = null
+        val prefs = MutableStateFlow(AiPreferences(hasAcceptedCloudDisclosure = false))
+        val fakePrefs = object : AiPreferencesStore {
+            override val preferencesFlow: Flow<AiPreferences> = prefs
+            override suspend fun getPreferences(): AiPreferences = prefs.value
+            override suspend fun setPreferOnDeviceWhenOffline(enabled: Boolean) {}
+            override suspend fun setHasAcceptedCloudDisclosure(accepted: Boolean) {
+                prefs.value = prefs.value.copy(hasAcceptedCloudDisclosure = accepted)
+            }
+            override suspend fun updateByokConfig(providerType: ByokProviderType, modelName: String, baseUrl: String) {}
+        }
+        val fakeAi = object : AiCopilotService {
+            override suspend fun diagnoseFailure(context: DiagnosticContext): Result<DiagnosticExplanation> {
+                capturedContext = context
+                return if (!prefs.value.hasAcceptedCloudDisclosure) {
+                    Result.failure(AiCopilotException.CloudConsentRequiredException())
+                } else {
+                    Result.success(
+                        DiagnosticExplanation(
+                            summary = "Missing autoVerify on intent-filter",
+                            providerTier = AiProviderTier.FIREBASE_AI
+                        )
+                    )
+                }
+            }
+            override suspend fun generateTestSuite(input: TestSuiteGenerationInput): Result<GeneratedTestSuite> =
+                error("unused")
+            override suspend fun auditAttributionLink(report: AttributionAuditInput): Result<AttributionAuditReport> =
+                error("unused")
+        }
+
+        val vm = DiagnosticsViewModel(
+            httpClient = fakeClient(),
+            initialUrl = "https://shop.example.com/deal/42?token=super-secret-value",
+            ioDispatcher = testDispatcher,
+            initialLaunchError = "No app found to handle super-secret-value",
+            aiCopilotService = fakeAi,
+            aiPreferencesStore = fakePrefs,
+            secretVariablesProvider = {
+                mapOf("token" to EnvironmentVariableValue(value = "super-secret-value", isSecret = true))
+            }
+        )
+
+        vm.inspectAll()
+        vm.explainWithAi("assetlinks check failed")
+
+        assertTrue(vm.uiState.value.showCloudDisclosureDialog)
+        assertNull(vm.uiState.value.aiExplanation)
+        assertFalse(capturedContext!!.uri.contains("super-secret-value"))
+        assertTrue(capturedContext!!.uri.contains(TemplateResolver.REDACTED_PLACEHOLDER))
+        assertFalse(capturedContext!!.launchError!!.contains("super-secret-value"))
+        assertNotNull(capturedContext!!.redirectTrace)
+        assertNotNull(capturedContext!!.assetLinks)
+        assertNotNull(capturedContext!!.aasa)
+
+        vm.acceptCloudDisclosureAndRetry()
+
+        assertFalse(vm.uiState.value.showCloudDisclosureDialog)
+        assertNull(vm.uiState.value.aiError)
+        assertEquals("Missing autoVerify on intent-filter", vm.uiState.value.aiExplanation?.summary)
+        assertTrue(prefs.value.hasAcceptedCloudDisclosure)
     }
 }

@@ -37,6 +37,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -62,6 +63,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.google.android.gms.ads.MobileAds
+import com.simdea.deeplinktester.ai.AiPreferences
 import com.simdea.deeplinktester.core.model.DeepLinkBundleV2
 import com.simdea.deeplinktester.core.model.IntentConfig
 import com.simdea.deeplinktester.data.Deeplink
@@ -101,9 +103,14 @@ sealed class Screen(val route: String, val resourceId: Int, val icon: @Composabl
     object QrScanner : Screen("qrScanner", R.string.qr_scanner_title, { Icon(Icons.Filled.QrCodeScanner, contentDescription = null) })
     object Onboarding : Screen("onboarding", R.string.onboarding_screen_title, { Icon(Icons.Filled.Info, contentDescription = null) })
     object Environments : Screen("environments", R.string.environments_screen_title, { Icon(Icons.Filled.Layers, contentDescription = null) })
-    object Diagnostics : Screen("diagnostics?url={url}", R.string.diagnostics_screen_title, { Icon(Icons.AutoMirrored.Filled.ManageSearch, contentDescription = null) }) {
-        fun createRoute(url: String? = null): String =
-            if (url.isNullOrBlank()) "diagnostics" else "diagnostics?url=${Uri.encode(url)}"
+    object Diagnostics : Screen("diagnostics?url={url}&launchError={launchError}", R.string.diagnostics_screen_title, { Icon(Icons.AutoMirrored.Filled.ManageSearch, contentDescription = null) }) {
+        fun createRoute(url: String? = null, launchError: String? = null): String {
+            val params = buildList {
+                if (!url.isNullOrBlank()) add("url=${Uri.encode(url)}")
+                if (!launchError.isNullOrBlank()) add("launchError=${Uri.encode(launchError)}")
+            }
+            return if (params.isEmpty()) "diagnostics" else "diagnostics?${params.joinToString("&")}"
+        }
     }
     object Details : Screen("details/{deeplinkId}", R.string.details_screen_title, { Icon(Icons.Filled.Info, contentDescription = null) }) {
         fun createRoute(deeplinkId: Int) = "details/$deeplinkId"
@@ -184,6 +191,7 @@ fun AppNavigation() {
     val activeEnvironmentId by environmentsViewModel.activeEnvironmentId.collectAsState()
     val activeEnvironment by environmentsViewModel.activeEnvironment.collectAsState()
     val activeVariables by environmentsViewModel.activeVariablesMap.collectAsState()
+    val aiAuditState by mainViewModel.aiAuditState.collectAsState()
 
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -231,6 +239,12 @@ fun AppNavigation() {
         }
     }
 
+    val navigateToSettings: () -> Unit = {
+        navController.navigate(Screen.Settings.route) {
+            launchSingleTop = true
+        }
+    }
+
     val openPlaySubscriptions: () -> Unit = {
         val intent = Intent(
             Intent.ACTION_VIEW,
@@ -248,6 +262,13 @@ fun AppNavigation() {
     val navigateToDiagnostics: (String) -> Unit = { rawUrl ->
         val resolvedUrl = environmentsViewModel.resolveTemplate(rawUrl, maskSecrets = false).resolved
         navController.navigate(Screen.Diagnostics.createRoute(resolvedUrl)) {
+            launchSingleTop = true
+        }
+    }
+
+    val navigateToDiagnosticsWithError: (String, String?) -> Unit = { rawUrl, launchError ->
+        val resolvedUrl = environmentsViewModel.resolveTemplate(rawUrl, maskSecrets = false).resolved
+        navController.navigate(Screen.Diagnostics.createRoute(resolvedUrl, launchError)) {
             launchSingleTop = true
         }
     }
@@ -276,11 +297,11 @@ fun AppNavigation() {
             }
         } else {
             val result = intentLauncher.launch(resolved.uri, resolved.intentConfig)
-            val (message, duration) = when (result) {
+            val (message, duration, isFailure) = when (result) {
                 is LaunchResult.Success -> {
                     val target = result.resolvedActivity ?: result.resolvedPackage
                     val text = if (target != null) "Launched → $target" else "Intent launched"
-                    text to SnackbarDuration.Short
+                    Triple(text, SnackbarDuration.Short, false)
                 }
                 is LaunchResult.NoMatchingHandler -> {
                     val safeUri = environmentsViewModel.redactSecrets(result.uri)
@@ -289,17 +310,25 @@ fun AppNavigation() {
                     } else {
                         context.getString(R.string.activity_not_found_error)
                     }
-                    text to SnackbarDuration.Short
+                    Triple(text, SnackbarDuration.Long, true)
                 }
                 is LaunchResult.SecurityBlocked -> {
-                    "SecurityException: ${result.message}" to SnackbarDuration.Long
+                    Triple("SecurityException: ${result.message}", SnackbarDuration.Long, true)
                 }
                 is LaunchResult.InvalidInput -> {
-                    "Invalid intent: ${result.reason}" to SnackbarDuration.Long
+                    Triple("Invalid intent: ${result.reason}", SnackbarDuration.Long, true)
                 }
             }
             scope.launch {
-                snackbarHostState.showSnackbar(message = message, duration = duration)
+                val actionLabel = if (isFailure && deeplink.deeplink.isNotBlank()) "Diagnose" else null
+                val snackbarResult = snackbarHostState.showSnackbar(
+                    message = message,
+                    actionLabel = actionLabel,
+                    duration = duration
+                )
+                if (snackbarResult == SnackbarResult.ActionPerformed) {
+                    navigateToDiagnosticsWithError(deeplink.deeplink, message)
+                }
             }
         }
     }
@@ -464,7 +493,17 @@ fun AppNavigation() {
                         onSelectEnvironment = environmentsViewModel::selectEnvironment,
                         onManageEnvironments = navigateToEnvironments,
                         onDefineVariable = defineVariableInActiveEnv,
-                        onInspect = navigateToDiagnostics
+                        onInspect = navigateToDiagnostics,
+                        onAuditLink = { uri, config ->
+                            mainViewModel.auditLink(uri, config, activeVariables)
+                        },
+                        auditState = aiAuditState,
+                        onDismissAudit = mainViewModel::dismissAuditSheet,
+                        onRetryAudit = mainViewModel::retryAuditLink,
+                        onAcceptAuditCloudConsent = mainViewModel::acceptCloudDisclosureAndRetryAudit,
+                        onDismissAuditCloudConsent = mainViewModel::dismissAuditCloudDisclosure,
+                        onConfigureByok = navigateToSettings,
+                        onUpgradePro = navigateToUpgrade
                     )
                 }
                 composable(Screen.Onboarding.route) {
@@ -522,6 +561,7 @@ fun AppNavigation() {
                 composable(Screen.Collections.route) {
                     val collections by historyViewModel.collectionsWithDeeplinkCount.collectAsState()
                     val searchQuery by historyViewModel.collectionSearchQuery.collectAsState()
+                    val aiSuiteState by historyViewModel.aiSuiteState.collectAsState()
                     CollectionsScreen(
                         collections = collections,
                         searchQuery = searchQuery,
@@ -537,7 +577,34 @@ fun AppNavigation() {
                         environments = environments,
                         activeEnvironment = activeEnvironment,
                         onSelectEnvironment = environmentsViewModel::selectEnvironment,
-                        onManageEnvironments = navigateToEnvironments
+                        onManageEnvironments = navigateToEnvironments,
+                        aiSuiteState = aiSuiteState,
+                        onOpenAiSuiteGenerator = historyViewModel::openAiSuiteGenerator,
+                        onDismissAiSuiteGenerator = historyViewModel::dismissAiSuiteGenerator,
+                        onGenerateTestSuite = { input ->
+                            historyViewModel.generateTestSuite(input, activeVariables)
+                        },
+                        onSaveGeneratedSuite = { collectionName, selectedCases ->
+                            scope.launch {
+                                val summary = historyViewModel.saveGeneratedTestSuite(
+                                    collectionName = collectionName,
+                                    selectedCases = selectedCases
+                                )
+                                val suffix = if (summary.skippedInvalidCount > 0) {
+                                    " (${summary.skippedInvalidCount} invalid skipped)"
+                                } else {
+                                    ""
+                                }
+                                snackbarHostState.showSnackbar(
+                                    message = "Saved ${summary.savedCount} link(s) to '${summary.collectionName}'$suffix",
+                                    duration = SnackbarDuration.Short
+                                )
+                            }
+                        },
+                        onConfigureByok = navigateToSettings,
+                        onUpgradePro = navigateToUpgrade,
+                        onAcceptSuiteCloudConsent = historyViewModel::acceptCloudDisclosureAndRetrySuite,
+                        onDismissSuiteCloudConsent = historyViewModel::dismissSuiteCloudDisclosure
                     )
                 }
                 composable(
@@ -578,6 +645,16 @@ fun AppNavigation() {
                     )
                     val themeOptionState by settingsViewModel.themeOptionFlow.collectAsState(initial = ThemeOption.SYSTEM)
                     val collections by historyViewModel.collections.collectAsState()
+                    val aiPreferences by settingsViewModel.aiPreferencesFlow.collectAsState(initial = AiPreferences())
+                    val maskedByokKeyPreview by settingsViewModel.maskedByokKeyPreview.collectAsState()
+                    val nanoAvailability by settingsViewModel.nanoAvailability.collectAsState()
+                    val aiSettingsMessage by settingsViewModel.aiSettingsMessage.collectAsState()
+
+                    LaunchedEffect(aiSettingsMessage) {
+                        val msg = aiSettingsMessage ?: return@LaunchedEffect
+                        snackbarHostState.showSnackbar(message = msg, duration = SnackbarDuration.Short)
+                        settingsViewModel.clearAiSettingsMessage()
+                    }
 
                     SettingsScreen(
                         onExport = { options ->
@@ -677,7 +754,15 @@ fun AppNavigation() {
                             scope.launch {
                                 appContainer.linkMonitorRepository.deleteMonitor(monitorId)
                             }
-                        }
+                        },
+                        aiPreferences = aiPreferences,
+                        maskedByokKeyPreview = maskedByokKeyPreview,
+                        nanoAvailability = nanoAvailability,
+                        onSaveByokConfig = settingsViewModel::saveByokConfig,
+                        onClearByokKey = settingsViewModel::clearByokKey,
+                        onTogglePreferOnDeviceOffline = settingsViewModel::setPreferOnDeviceOffline,
+                        onDownloadGeminiNano = settingsViewModel::downloadGeminiNano,
+                        onToggleCloudDisclosure = settingsViewModel::setCloudDisclosureAccepted
                     )
                 }
                 composable(Screen.Environments.route) {
@@ -699,14 +784,25 @@ fun AppNavigation() {
                 }
                 composable(
                     route = Screen.Diagnostics.route,
-                    arguments = listOf(navArgument("url") {
-                        type = NavType.StringType
-                        nullable = true
-                    })
+                    arguments = listOf(
+                        navArgument("url") {
+                            type = NavType.StringType
+                            nullable = true
+                        },
+                        navArgument("launchError") {
+                            type = NavType.StringType
+                            nullable = true
+                        }
+                    )
                 ) { backStackEntry ->
                     val initialUrl = backStackEntry.arguments?.getString("url")
+                    val initialLaunchError = backStackEntry.arguments?.getString("launchError")
                     val diagnosticsViewModel: DiagnosticsViewModel = viewModel(
-                        factory = appContainer.diagnosticsViewModelFactory(initialUrl)
+                        factory = appContainer.diagnosticsViewModelFactory(
+                            initialUrl = initialUrl,
+                            initialLaunchError = initialLaunchError,
+                            secretVariablesProvider = { activeVariables }
+                        )
                     )
                     LaunchedEffect(initialUrl) {
                         if (!initialUrl.isNullOrBlank()) {
@@ -725,12 +821,11 @@ fun AppNavigation() {
                                 launchSingleTop = true
                             }
                         },
-                        onExplainWithAi = {
+                        onConfigureByok = navigateToSettings,
+                        onUpgradePro = navigateToUpgrade,
+                        onSnippetCopied = {
                             scope.launch {
-                                snackbarHostState.showSnackbar(
-                                    message = "AI Copilot diagnosis will be enabled in Step 4.",
-                                    duration = SnackbarDuration.Short
-                                )
+                                snackbarHostState.showSnackbar("Fix snippet copied")
                             }
                         },
                         onMonitorDaily = { domain, testUrl, expectedPackage, expectedSha256 ->
@@ -816,7 +911,17 @@ fun AppNavigation() {
                             onSelectEnvironment = environmentsViewModel::selectEnvironment,
                             onManageEnvironments = navigateToEnvironments,
                             onDefineVariable = defineVariableInActiveEnv,
-                            onInspect = navigateToDiagnostics
+                            onInspect = navigateToDiagnostics,
+                            onAuditLink = { uri, config ->
+                                mainViewModel.auditLink(uri, config, activeVariables)
+                            },
+                            auditState = aiAuditState,
+                            onDismissAudit = mainViewModel::dismissAuditSheet,
+                            onRetryAudit = mainViewModel::retryAuditLink,
+                            onAcceptAuditCloudConsent = mainViewModel::acceptCloudDisclosureAndRetryAudit,
+                            onDismissAuditCloudConsent = mainViewModel::dismissAuditCloudDisclosure,
+                            onConfigureByok = navigateToSettings,
+                            onUpgradePro = navigateToUpgrade
                         )
                     }
                 }

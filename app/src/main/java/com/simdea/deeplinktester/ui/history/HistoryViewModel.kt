@@ -3,6 +3,14 @@ package com.simdea.deeplinktester.ui.history
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.simdea.deeplinktester.ai.AiCopilotException
+import com.simdea.deeplinktester.ai.AiPreferencesStore
+import com.simdea.deeplinktester.core.ai.AiCopilotService
+import com.simdea.deeplinktester.core.ai.AiPromptBuilder
+import com.simdea.deeplinktester.core.ai.AiTaskType
+import com.simdea.deeplinktester.core.ai.GeneratedTestCase
+import com.simdea.deeplinktester.core.ai.GeneratedTestSuite
+import com.simdea.deeplinktester.core.ai.TestSuiteGenerationInput
 import com.simdea.deeplinktester.core.model.CollectionSpec
 import com.simdea.deeplinktester.core.model.DeepLinkBundleV2
 import com.simdea.deeplinktester.core.model.DeepLinkSpec
@@ -13,6 +21,8 @@ import com.simdea.deeplinktester.core.model.IntentExtra
 import com.simdea.deeplinktester.core.model.IntentExtraSpec
 import com.simdea.deeplinktester.core.model.IntentFlag
 import com.simdea.deeplinktester.core.sync.SyncState
+import com.simdea.deeplinktester.core.template.EnvironmentVariableValue
+import com.simdea.deeplinktester.core.validation.UriValidator
 import com.simdea.deeplinktester.data.Collection
 import com.simdea.deeplinktester.data.CollectionWithDeeplinkCount
 import com.simdea.deeplinktester.data.Deeplink
@@ -29,6 +39,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.time.Instant
 
@@ -40,9 +51,26 @@ data class ImportSummary(
     val updatedEnvironments: Int = 0
 )
 
+data class AiSuiteGeneratorUiState(
+    val isSheetOpen: Boolean = false,
+    val isGenerating: Boolean = false,
+    val generatedSuite: GeneratedTestSuite? = null,
+    val error: Throwable? = null,
+    val showCloudDisclosureDialog: Boolean = false
+)
+
+data class SavedAiSuiteSummary(
+    val collectionId: Int,
+    val collectionName: String,
+    val savedCount: Int,
+    val skippedInvalidCount: Int
+)
+
 class HistoryViewModel(
     private val deeplinkDao: DeeplinkDao,
-    private val environmentDao: EnvironmentDao? = null
+    private val environmentDao: EnvironmentDao? = null,
+    private val aiCopilotService: AiCopilotService? = null,
+    private val aiPreferencesStore: AiPreferencesStore? = null
 ) : ViewModel() {
 
     private val _showOnlyFavorites = MutableStateFlow(false)
@@ -56,6 +84,11 @@ class HistoryViewModel(
 
     private val _selectedCollectionId = MutableStateFlow<Int?>(null)
     val selectedCollectionId: StateFlow<Int?> = _selectedCollectionId.asStateFlow()
+
+    private val _aiSuiteState = MutableStateFlow(AiSuiteGeneratorUiState())
+    val aiSuiteState: StateFlow<AiSuiteGeneratorUiState> = _aiSuiteState.asStateFlow()
+    private var lastSuiteInput: TestSuiteGenerationInput? = null
+    private var lastSuiteSecrets: Map<String, EnvironmentVariableValue> = emptyMap()
 
     val history: StateFlow<List<DeeplinkWithCollections>> = combine(
         deeplinkDao.getAll(),
@@ -275,6 +308,162 @@ class HistoryViewModel(
         }
     }
 
+    fun openAiSuiteGenerator() {
+        _aiSuiteState.update { it.copy(isSheetOpen = true, error = null) }
+    }
+
+    fun dismissAiSuiteGenerator() {
+        _aiSuiteState.update {
+            it.copy(
+                isSheetOpen = false,
+                isGenerating = false,
+                showCloudDisclosureDialog = false
+            )
+        }
+    }
+
+    fun generateTestSuite(
+        input: TestSuiteGenerationInput,
+        secretVariables: Map<String, EnvironmentVariableValue> = emptyMap()
+    ) {
+        lastSuiteInput = input
+        lastSuiteSecrets = secretVariables
+        val service = aiCopilotService
+        if (service == null) {
+            _aiSuiteState.update {
+                it.copy(
+                    isGenerating = false,
+                    error = AiCopilotException.ProviderNotConfiguredException(AiTaskType.GENERATE_TEST_SUITE)
+                )
+            }
+            return
+        }
+
+        val redactedInput = AiPromptBuilder.redactTestSuiteInput(input, secretVariables)
+        viewModelScope.launch {
+            _aiSuiteState.update {
+                it.copy(
+                    isSheetOpen = true,
+                    isGenerating = true,
+                    error = null,
+                    showCloudDisclosureDialog = false
+                )
+            }
+            val result = service.generateTestSuite(redactedInput)
+            result.onSuccess { suite ->
+                _aiSuiteState.update {
+                    it.copy(
+                        isGenerating = false,
+                        generatedSuite = suite,
+                        error = null,
+                        showCloudDisclosureDialog = false
+                    )
+                }
+            }.onFailure { err ->
+                _aiSuiteState.update {
+                    it.copy(
+                        isGenerating = false,
+                        error = err,
+                        showCloudDisclosureDialog = err is AiCopilotException.CloudConsentRequiredException
+                    )
+                }
+            }
+        }
+    }
+
+    fun acceptCloudDisclosureAndRetrySuite() {
+        viewModelScope.launch {
+            aiPreferencesStore?.setHasAcceptedCloudDisclosure(true)
+            _aiSuiteState.update { it.copy(showCloudDisclosureDialog = false) }
+            val input = lastSuiteInput ?: return@launch
+            generateTestSuite(input, lastSuiteSecrets)
+        }
+    }
+
+    fun dismissSuiteCloudDisclosure() {
+        _aiSuiteState.update { it.copy(showCloudDisclosureDialog = false) }
+    }
+
+    suspend fun saveGeneratedTestSuite(
+        collectionName: String,
+        selectedCases: List<GeneratedTestCase>,
+        existingCollectionId: Int? = null
+    ): SavedAiSuiteSummary {
+        val normalizedName = collectionName.trim().ifEmpty { "AI Generated Suite" }
+        val now = System.currentTimeMillis()
+        val allCollections = deeplinkDao.getAllCollections().first()
+
+        val targetCollection = existingCollectionId?.let { targetId ->
+            allCollections.firstOrNull { it.collectionId == targetId }
+        } ?: allCollections.firstOrNull { it.name.equals(normalizedName, ignoreCase = true) }
+
+        val targetCollectionId = targetCollection?.collectionId ?: deeplinkDao.insertCollection(
+            Collection(
+                name = normalizedName,
+                updatedAt = now,
+                syncState = SyncState.PENDING_UPLOAD
+            )
+        ).toInt()
+        val resolvedCollectionName = targetCollection?.name ?: normalizedName
+
+        val existingLinks = deeplinkDao.getAll().first()
+            .flatMap { entry ->
+                entry.collections.map { col -> entry.deeplink.id to col.collectionId }
+            }
+            .toMutableSet()
+
+        var savedCount = 0
+        var skippedInvalid = 0
+
+        selectedCases.forEachIndexed { idx, testCase ->
+            val cleanUri = testCase.uri.trim()
+            val hasComponent = !testCase.intentConfig.targetComponent.isNullOrBlank()
+            val valid = (cleanUri.isNotBlank() && UriValidator.isValid(cleanUri, allowTemplates = true)) ||
+                (cleanUri.isBlank() && hasComponent)
+            if (!valid) {
+                skippedInvalid++
+                return@forEachIndexed
+            }
+
+            val configJson = testCase.intentConfig.takeIf { !it.isDefault() }?.toJson()
+            val itemTimestamp = now + idx
+            deeplinkDao.insert(
+                Deeplink(
+                    title = testCase.title.ifBlank { cleanUri },
+                    deeplink = cleanUri,
+                    timestamp = itemTimestamp,
+                    isFavorite = false,
+                    intentConfigJson = configJson,
+                    updatedAt = itemTimestamp,
+                    syncState = SyncState.PENDING_UPLOAD
+                )
+            )
+            val insertedId = deeplinkDao.getAll().first()
+                .filter { it.deeplink.deeplink == cleanUri }
+                .maxByOrNull { it.deeplink.id }
+                ?.deeplink?.id
+                ?: error("Failed to retrieve inserted deeplink ID for $cleanUri")
+
+            if (existingLinks.add(insertedId to targetCollectionId)) {
+                deeplinkDao.insertDeeplinkCollectionCrossRef(
+                    DeeplinkCollectionCrossRef(
+                        deeplinkId = insertedId,
+                        collectionId = targetCollectionId
+                    )
+                )
+            }
+            savedCount++
+        }
+
+        _aiSuiteState.value = AiSuiteGeneratorUiState()
+        return SavedAiSuiteSummary(
+            collectionId = targetCollectionId,
+            collectionName = resolvedCollectionName,
+            savedCount = savedCount,
+            skippedInvalidCount = skippedInvalid
+        )
+    }
+
     suspend fun buildExportBundle(
         selectedCollectionIds: Set<Int>? = null,
         includeEnvironments: Boolean = true
@@ -470,7 +659,12 @@ class HistoryViewModel(
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
             if (modelClass.isAssignableFrom(HistoryViewModel::class.java)) {
                 @Suppress("UNCHECKED_CAST")
-                return HistoryViewModel(appContainer.deeplinkDao, appContainer.environmentDao) as T
+                return HistoryViewModel(
+                    deeplinkDao = appContainer.deeplinkDao,
+                    environmentDao = appContainer.environmentDao,
+                    aiCopilotService = appContainer.aiRouter,
+                    aiPreferencesStore = appContainer.aiPreferencesRepository
+                ) as T
             }
             throw IllegalArgumentException("Unknown ViewModel class")
         }

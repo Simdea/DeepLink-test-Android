@@ -69,6 +69,8 @@ import com.simdea.deeplinktester.core.diagnostics.RedirectHop
 import com.simdea.deeplinktester.core.diagnostics.RedirectTraceResult
 import com.simdea.deeplinktester.core.diagnostics.UserAgentPreset
 import com.simdea.deeplinktester.core.diagnostics.ValidationCheck
+import com.simdea.deeplinktester.ui.ai.AiCloudDisclosureDialog
+import com.simdea.deeplinktester.ui.ai.AiDiagnosisCard
 import com.simdea.deeplinktester.ui.theme.Green
 import com.simdea.deeplinktester.ui.theme.Red
 
@@ -80,10 +82,25 @@ fun DiagnosticsScreen(
     viewModel: DiagnosticsViewModel,
     onNavigateUp: () -> Unit = {},
     onOpenInTester: (String) -> Unit = {},
-    onExplainWithAi: (diagnosticSummary: String) -> Unit = {},
+    onExplainWithAi: ((diagnosticSummary: String) -> Unit)? = null,
+    onConfigureByok: () -> Unit = {},
+    onUpgradePro: () -> Unit = {},
+    onSnippetCopied: () -> Unit = {},
     onMonitorDaily: ((domain: String, testUrl: String, expectedPackage: String?, expectedSha256: String?) -> Unit)? = null
 ) {
     val uiState by viewModel.uiState.collectAsState()
+
+    val triggerExplainWithAi: (String) -> Unit = { summary ->
+        viewModel.explainWithAi(summary)
+        onExplainWithAi?.invoke(summary)
+    }
+
+    if (uiState.showCloudDisclosureDialog) {
+        AiCloudDisclosureDialog(
+            onConfirm = viewModel::acceptCloudDisclosureAndRetry,
+            onDismiss = viewModel::dismissCloudDisclosure
+        )
+    }
 
     Scaffold(
         topBar = {
@@ -145,27 +162,70 @@ fun DiagnosticsScreen(
                 }
             }
 
+            uiState.launchError?.let { launchErr ->
+                Surface(
+                    color = Amber.copy(alpha = 0.14f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Launch Failure: $launchErr",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium
+                        )
+                        ExplainWithAiButton(
+                            onClick = { triggerExplainWithAi("Launch error: $launchErr") }
+                        )
+                    }
+                }
+            }
+
+            val aiCardSlot: @Composable () -> Unit = {
+                AiDiagnosisCard(
+                    explanation = uiState.aiExplanation,
+                    isLoading = uiState.isExplainingWithAi,
+                    error = uiState.aiError,
+                    onRetry = viewModel::retryExplainWithAi,
+                    onConfigureByok = onConfigureByok,
+                    onUpgradePro = onUpgradePro,
+                    onAcceptCloudConsent = viewModel::acceptCloudDisclosureAndRetry,
+                    onSnippetCopied = onSnippetCopied
+                )
+            }
+
             when (uiState.selectedTab) {
                 DiagnosticsTab.REDIRECTS -> RedirectsTabContent(
                     traceResult = uiState.traceResult,
                     isTracing = uiState.isTracing,
+                    hasAiCard = uiState.isExplainingWithAi || uiState.aiExplanation != null || uiState.aiError != null,
+                    aiCardContent = aiCardSlot,
                     onOpenInTester = onOpenInTester,
-                    onExplainWithAi = onExplainWithAi
+                    onExplainWithAi = triggerExplainWithAi
                 )
                 DiagnosticsTab.ATTRIBUTION -> AttributionTabContent(
                     attribution = uiState.attribution,
+                    hasAiCard = uiState.isExplainingWithAi || uiState.aiExplanation != null || uiState.aiError != null,
+                    aiCardContent = aiCardSlot,
                     onOpenInTester = onOpenInTester,
-                    onExplainWithAi = onExplainWithAi
+                    onExplainWithAi = triggerExplainWithAi
                 )
                 DiagnosticsTab.APP_LINKS_AASA -> AppLinksAasaTabContent(
                     uiState = uiState,
+                    hasAiCard = uiState.isExplainingWithAi || uiState.aiExplanation != null || uiState.aiError != null,
+                    aiCardContent = aiCardSlot,
                     onExpectedPackageChanged = viewModel::onExpectedPackageNameChanged,
                     onExpectedShaChanged = viewModel::onExpectedSha256Changed,
                     onExpectedBundleChanged = viewModel::onExpectedBundleIdChanged,
                     onValidateClick = viewModel::validateDomainOnly,
                     onToggleRawAssetLinks = viewModel::toggleRawAssetLinksJson,
                     onToggleRawAasa = viewModel::toggleRawAasaJson,
-                    onExplainWithAi = onExplainWithAi,
+                    onExplainWithAi = triggerExplainWithAi,
                     onMonitorDaily = onMonitorDaily
                 )
             }
@@ -243,14 +303,16 @@ private fun DiagnosticsHeader(
 private fun RedirectsTabContent(
     traceResult: RedirectTraceResult?,
     isTracing: Boolean,
+    hasAiCard: Boolean,
+    aiCardContent: @Composable () -> Unit,
     onOpenInTester: (String) -> Unit,
     onExplainWithAi: (String) -> Unit
 ) {
-    if (isTracing && traceResult == null) {
+    if (isTracing && traceResult == null && !hasAiCard) {
         CenteredProgress("Tracing redirect chain...")
         return
     }
-    if (traceResult == null) {
+    if (traceResult == null && !hasAiCard) {
         EmptyStateCard("Tap Inspect to trace HTTP hops, meta-refresh/JS redirects, and custom-scheme handoffs.")
         return
     }
@@ -260,15 +322,24 @@ private fun RedirectsTabContent(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item {
-            TraceSummaryCard(
-                traceResult = traceResult,
-                onOpenInTester = onOpenInTester,
-                onExplainWithAi = onExplainWithAi
-            )
+        if (hasAiCard) {
+            item(key = "ai_diagnosis_card") {
+                aiCardContent()
+            }
         }
-        items(traceResult.hops, key = { "${it.hopIndex}:${it.url}" }) { hop ->
-            RedirectHopCard(hop = hop, onOpenInTester = onOpenInTester)
+        if (traceResult != null) {
+            item {
+                TraceSummaryCard(
+                    traceResult = traceResult,
+                    onOpenInTester = onOpenInTester,
+                    onExplainWithAi = onExplainWithAi
+                )
+            }
+            items(traceResult.hops, key = { "${it.hopIndex}:${it.url}" }) { hop ->
+                RedirectHopCard(hop = hop, onOpenInTester = onOpenInTester)
+            }
+        } else if (isTracing) {
+            item { CenteredProgress("Tracing redirect chain...") }
         }
     }
 }
@@ -343,17 +414,15 @@ private fun TraceSummaryCard(
                 }
             }
 
-            if (hasWarningOrError) {
-                ExplainWithAiButton(
-                    onClick = {
-                        onExplainWithAi(
-                            "Redirect trace for ${traceResult.initialUrl}: " +
-                                "hops=${traceResult.totalHops}, loop=${traceResult.loopDetected}, " +
-                                "httpsDowngrade=${traceResult.hasHttpsDowngrade}, final=${traceResult.finalUrl}"
-                        )
-                    }
-                )
-            }
+            ExplainWithAiButton(
+                onClick = {
+                    onExplainWithAi(
+                        "Redirect trace for ${traceResult.initialUrl}: " +
+                            "hops=${traceResult.totalHops}, loop=${traceResult.loopDetected}, " +
+                            "httpsDowngrade=${traceResult.hasHttpsDowngrade}, final=${traceResult.finalUrl}"
+                    )
+                }
+            )
         }
     }
 }
@@ -469,21 +538,30 @@ private fun RedirectHopCard(
 @Composable
 private fun AttributionTabContent(
     attribution: DecodedAttribution?,
+    hasAiCard: Boolean,
+    aiCardContent: @Composable () -> Unit,
     onOpenInTester: (String) -> Unit,
     onExplainWithAi: (String) -> Unit
 ) {
-    if (attribution == null) {
+    if (attribution == null && !hasAiCard) {
         EmptyStateCard("Enter any URL (UTM, Branch, AppsFlyer OneLink, Adjust, or wrapper link) to decode its attribution parameters.")
         return
     }
-
-    val candidates = attribution.extractDeepLinkCandidates()
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        if (hasAiCard) {
+            item(key = "ai_diagnosis_card") {
+                aiCardContent()
+            }
+        }
+        if (attribution == null) return@LazyColumn
+
+        val candidates = attribution.extractDeepLinkCandidates()
+
         if (attribution.doubleEncodedFlags.isNotEmpty()) {
             item {
                 Card(
@@ -668,6 +746,8 @@ private fun NestedAttributionCard(nested: DecodedAttribution, depth: Int) {
 @Composable
 private fun AppLinksAasaTabContent(
     uiState: DiagnosticsUiState,
+    hasAiCard: Boolean,
+    aiCardContent: @Composable () -> Unit,
     onExpectedPackageChanged: (String) -> Unit,
     onExpectedShaChanged: (String) -> Unit,
     onExpectedBundleChanged: (String) -> Unit,
@@ -682,6 +762,11 @@ private fun AppLinksAasaTabContent(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        if (hasAiCard) {
+            item(key = "ai_diagnosis_card") {
+                aiCardContent()
+            }
+        }
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),

@@ -1,7 +1,9 @@
 package com.simdea.deeplinktester.ui.tester
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -10,11 +12,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -46,6 +51,8 @@ import com.simdea.deeplinktester.core.validation.UriValidator
 import com.simdea.deeplinktester.data.Deeplink
 import com.simdea.deeplinktester.data.EnvironmentWithVariables
 import com.simdea.deeplinktester.platform.HandlerPreviewResult
+import com.simdea.deeplinktester.ui.ai.AiAuditSheet
+import com.simdea.deeplinktester.ui.ai.AiCloudDisclosureDialog
 import com.simdea.deeplinktester.ui.composables.EnvironmentSelectorChip
 import com.simdea.deeplinktester.ui.composables.ImportAdbCommandDialog
 import com.simdea.deeplinktester.ui.composables.IntentLabSection
@@ -53,6 +60,7 @@ import com.simdea.deeplinktester.ui.composables.UriEditor
 import com.simdea.deeplinktester.ui.composables.copyAdbCommandToClipboard
 import com.simdea.deeplinktester.ui.composables.readClipboardText
 import com.simdea.deeplinktester.ui.environments.EnvironmentsViewModel
+import com.simdea.deeplinktester.ui.main.AiAuditUiState
 
 data class Parameter(var key: String, var value: String)
 
@@ -70,7 +78,15 @@ fun TesterScreen(
     onSelectEnvironment: (Int?) -> Unit = {},
     onManageEnvironments: () -> Unit = {},
     onDefineVariable: ((key: String, value: String, isSecret: Boolean) -> Unit)? = null,
-    onInspect: ((String) -> Unit)? = null
+    onInspect: ((String) -> Unit)? = null,
+    onAuditLink: ((String, IntentConfig) -> Unit)? = null,
+    auditState: AiAuditUiState = AiAuditUiState(),
+    onDismissAudit: () -> Unit = {},
+    onRetryAudit: () -> Unit = {},
+    onAcceptAuditCloudConsent: () -> Unit = {},
+    onDismissAuditCloudConsent: () -> Unit = {},
+    onConfigureByok: () -> Unit = {},
+    onUpgradePro: () -> Unit = {}
 ) {
     var fullUri by remember { mutableStateOf(initialDeeplink ?: "") }
     var intentConfig by remember { mutableStateOf(IntentConfig()) }
@@ -107,6 +123,34 @@ fun TesterScreen(
                 onShowMessage("Imported ADB command")
             },
             context = context
+        )
+    }
+
+    if (auditState.showCloudDisclosureDialog) {
+        AiCloudDisclosureDialog(
+            onConfirm = onAcceptAuditCloudConsent,
+            onDismiss = onDismissAuditCloudConsent
+        )
+    }
+
+    if (auditState.isVisible) {
+        AiAuditSheet(
+            auditedUrl = auditState.auditedUrl,
+            report = auditState.report,
+            isLoading = auditState.isLoading,
+            error = auditState.error,
+            onDismiss = onDismissAudit,
+            onRetry = onRetryAudit,
+            onConfigureByok = {
+                onDismissAudit()
+                onConfigureByok()
+            },
+            onUpgradePro = {
+                onDismissAudit()
+                onUpgradePro()
+            },
+            onAcceptCloudConsent = onAcceptAuditCloudConsent,
+            onCopiedSummary = { onShowMessage("Audit summary copied") }
         )
     }
 
@@ -186,6 +230,17 @@ fun TesterScreen(
                                     openImportDialog()
                                 }
                             )
+                            if (onAuditLink != null) {
+                                DropdownMenuItem(
+                                    text = { Text("Audit Link (AI)") },
+                                    leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null) },
+                                    enabled = fullUri.isNotBlank(),
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        onAuditLink(fullUri.trim(), intentConfig)
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -233,7 +288,27 @@ fun TesterScreen(
                 )
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(8.dp))
+
+            if (onAuditLink != null && fullUri.isNotBlank()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    AssistChip(
+                        onClick = { onAuditLink(fullUri.trim(), intentConfig) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.AutoAwesome,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        label = { Text("Audit Link") }
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+            }
 
             IntentLabSection(
                 uri = fullUri,

@@ -16,10 +16,14 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.functions.FirebaseFunctions
+import com.google.firebase.functions.FirebaseFunctionsException
+import com.simdea.deeplinktester.ai.AiCopilotException
+import com.simdea.deeplinktester.core.ai.AiEntitlementChecker
 import com.simdea.deeplinktester.core.billing.BillingSkus
 import com.simdea.deeplinktester.core.billing.EntitlementState
 import com.simdea.deeplinktester.core.billing.EntitlementTier
 import com.simdea.deeplinktester.sync.AuthSessionProvider
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -69,6 +73,18 @@ interface PurchaseVerificationGateway {
         purchaseToken: String,
         productType: String
     ): Result<RemoteEntitlementRecord>
+}
+
+data class AiQuotaConsumptionResult(
+    val tier: EntitlementTier,
+    val used: Int,
+    val limit: Int,
+    val remaining: Int,
+    val monthKey: String
+)
+
+interface AiQuotaGateway {
+    suspend fun consumeAiQuota(): Result<AiQuotaConsumptionResult>
 }
 
 class DataStoreEntitlementCacheStorage(
@@ -169,6 +185,53 @@ class FirebasePurchaseVerificationGateway : PurchaseVerificationGateway {
     }
 }
 
+class FirebaseAiQuotaGateway : AiQuotaGateway {
+    private val functions: FirebaseFunctions? by lazy {
+        runCatching { FirebaseFunctions.getInstance() }.getOrNull()
+    }
+
+    override suspend fun consumeAiQuota(): Result<AiQuotaConsumptionResult> {
+        val fn = functions ?: return Result.failure(
+            IllegalStateException("Firebase Functions is unavailable.")
+        )
+        return try {
+            val result = fn.getHttpsCallable("consumeAiQuota")
+                .call()
+                .await()
+            val data = result.getData() as? Map<*, *> ?: emptyMap<Any?, Any?>()
+            val tierRaw = (data["tier"] as? String)?.uppercase() ?: "PRO"
+            val tier = EntitlementTier.entries.firstOrNull { it.name == tierRaw } ?: EntitlementTier.PRO
+            val used = (data["used"] as? Number)?.toInt() ?: 0
+            val limit = (data["limit"] as? Number)?.toInt()
+                ?: EntitlementState.forTier(tier).aiMonthlyQuotaLimit
+            val remaining = (data["remaining"] as? Number)?.toInt()
+                ?: (limit - used).coerceAtLeast(0)
+            val monthKey = (data["monthKey"] as? String).orEmpty()
+            Result.success(
+                AiQuotaConsumptionResult(
+                    tier = tier,
+                    used = used,
+                    limit = limit,
+                    remaining = remaining,
+                    monthKey = monthKey
+                )
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: FirebaseFunctionsException) {
+            when (e.code) {
+                FirebaseFunctionsException.Code.RESOURCE_EXHAUSTED ->
+                    Result.failure(AiCopilotException.QuotaExceededException())
+                FirebaseFunctionsException.Code.PERMISSION_DENIED ->
+                    Result.failure(AiCopilotException.ProEntitlementRequiredException())
+                else -> Result.failure(e)
+            }
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+    }
+}
+
 object EntitlementResolver {
     const val OFFLINE_GRACE_WINDOW_MS: Long = 72L * 60L * 60L * 1000L
 
@@ -255,17 +318,40 @@ object EntitlementResolver {
     }
 }
 
-class EntitlementRepository(
-    private val context: Context,
+class EntitlementRepository internal constructor(
     private val billingManager: BillingClientGateway,
     private val authSessionProvider: AuthSessionProvider,
-    private val cacheStorage: EntitlementCacheStorage = DataStoreEntitlementCacheStorage(context.applicationContext),
-    private val verificationGateway: PurchaseVerificationGateway = FirebasePurchaseVerificationGateway(),
-    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-) {
-    private val firestore: FirebaseFirestore? by lazy {
-        runCatching { FirebaseFirestore.getInstance() }.getOrNull()
-    }
+    private val cacheStorage: EntitlementCacheStorage,
+    private val verificationGateway: PurchaseVerificationGateway,
+    private val scope: CoroutineScope,
+    private val aiQuotaGateway: AiQuotaGateway,
+    private val firestoreProvider: () -> FirebaseFirestore?
+) : AiEntitlementChecker {
+    constructor(
+        context: Context,
+        billingManager: BillingClientGateway,
+        authSessionProvider: AuthSessionProvider,
+        cacheStorage: EntitlementCacheStorage = DataStoreEntitlementCacheStorage(context.applicationContext),
+        verificationGateway: PurchaseVerificationGateway = FirebasePurchaseVerificationGateway(),
+        scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+        aiQuotaGateway: AiQuotaGateway = FirebaseAiQuotaGateway()
+    ) : this(
+        billingManager = billingManager,
+        authSessionProvider = authSessionProvider,
+        cacheStorage = cacheStorage,
+        verificationGateway = verificationGateway,
+        scope = scope,
+        aiQuotaGateway = aiQuotaGateway,
+        firestoreProvider = {
+            try {
+                FirebaseFirestore.getInstance()
+            } catch (_: Throwable) {
+                null
+            }
+        }
+    )
+
+    private val firestore: FirebaseFirestore? by lazy { firestoreProvider() }
 
     private val _entitlementState = MutableStateFlow(EntitlementState.FREE)
     val entitlementState: StateFlow<EntitlementState> = _entitlementState.asStateFlow()
@@ -376,6 +462,81 @@ class EntitlementRepository(
 
     fun clearBillingMessage() {
         _billingMessage.value = null
+    }
+
+    override suspend fun isProEntitled(): Boolean {
+        val state = _entitlementState.value
+        return state.hasManagedAi && (state.tier == EntitlementTier.PRO || state.tier == EntitlementTier.TEAM)
+    }
+
+    override suspend fun hasRemainingCloudQuota(): Boolean {
+        val state = _entitlementState.value
+        if (!state.hasManagedAi) return false
+        return state.aiQuotaRemaining > 0
+    }
+
+    override suspend fun recordCloudAiUsage(): Result<Unit> =
+        consumeAiQuota().map { }
+
+    suspend fun consumeAiQuota(): Result<AiQuotaConsumptionResult> {
+        val currentState = _entitlementState.value
+        if (!currentState.hasManagedAi) {
+            return Result.failure(AiCopilotException.ProEntitlementRequiredException())
+        }
+
+        val uid = authSessionProvider.currentUserId
+        if (uid != null) {
+            val remoteResult = aiQuotaGateway.consumeAiQuota()
+            remoteResult.onSuccess { usage ->
+                applyQuotaUpdate(used = usage.used, limit = usage.limit)
+            }.onFailure { err ->
+                if (err is AiCopilotException.QuotaExceededException) {
+                    val exhausted = maxOf(currentState.aiMonthlyQuotaUsed, currentState.aiMonthlyQuotaLimit)
+                    applyQuotaUpdate(used = exhausted, limit = currentState.aiMonthlyQuotaLimit)
+                }
+            }
+            return remoteResult
+        }
+
+        if (currentState.aiQuotaRemaining <= 0) {
+            return Result.failure(AiCopilotException.QuotaExceededException())
+        }
+        val nextUsed = currentState.aiMonthlyQuotaUsed + 1
+        val limit = currentState.aiMonthlyQuotaLimit
+        applyQuotaUpdate(used = nextUsed, limit = limit)
+        return Result.success(
+            AiQuotaConsumptionResult(
+                tier = currentState.tier,
+                used = nextUsed,
+                limit = limit,
+                remaining = (limit - nextUsed).coerceAtLeast(0),
+                monthKey = YearMonth.now(ZoneOffset.UTC).toString()
+            )
+        )
+    }
+
+    private suspend fun applyQuotaUpdate(used: Int, limit: Int) {
+        _monthlyQuotaUsed.value = used
+        _remoteEntitlement.value = _remoteEntitlement.value?.let { remote ->
+            remote.copy(
+                aiMonthlyQuotaUsed = used,
+                aiMonthlyQuotaLimit = if (limit > 0) limit else remote.aiMonthlyQuotaLimit
+            )
+        }
+        val updatedState = _entitlementState.value.let { state ->
+            state.copy(
+                aiMonthlyQuotaUsed = used.coerceAtLeast(0),
+                aiMonthlyQuotaLimit = if (limit > 0) limit else state.aiMonthlyQuotaLimit
+            )
+        }
+        _entitlementState.value = updatedState
+        val updatedRecord = CachedEntitlementRecord(
+            state = updatedState,
+            hasLocalSupporter = _cachedRecord.value?.hasLocalSupporter
+                ?: (updatedState.tier == EntitlementTier.SUPPORTER)
+        )
+        _cachedRecord.value = updatedRecord
+        runCatching { cacheStorage.write(updatedRecord) }
     }
 
     private suspend fun verifyActivePurchasesWithServer() {
