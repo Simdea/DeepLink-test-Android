@@ -13,11 +13,14 @@ import androidx.compose.ui.Alignment
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.simdea.deeplinktester.data.Collection
 import com.simdea.deeplinktester.data.CollectionWithDeeplinkCount
+import com.simdea.deeplinktester.data.EnvironmentWithVariables
 import com.simdea.deeplinktester.ui.composables.DeleteCollectionDialog
 import com.simdea.deeplinktester.ui.composables.EditCollectionDialog
+import com.simdea.deeplinktester.ui.composables.EnvironmentSelectorChip
 import com.simdea.deeplinktester.ui.composables.NewCollectionDialog
 import com.simdea.deeplinktester.ui.composables.PrimaryButton
 
@@ -31,7 +34,11 @@ fun CollectionsScreen(
     onCollectionClick: (Int) -> Unit,
     onUpdateCollection: (Collection) -> Unit,
     onDeleteCollection: (Collection) -> Unit,
-    snackbarHostState: SnackbarHostState
+    snackbarHostState: SnackbarHostState,
+    environments: List<EnvironmentWithVariables> = emptyList(),
+    activeEnvironment: EnvironmentWithVariables? = null,
+    onSelectEnvironment: (Int?) -> Unit = {},
+    onManageEnvironments: () -> Unit = {}
 ) {
     var showNewCollectionDialog by remember { mutableStateOf(false) }
     var collectionToEdit by remember { mutableStateOf<Collection?>(null) }
@@ -82,7 +89,21 @@ fun CollectionsScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Collections") }
+                title = {
+                    Text(
+                        text = "Collections",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                actions = {
+                    EnvironmentSelectorChip(
+                        environments = environments,
+                        activeEnvironment = activeEnvironment,
+                        onSelectEnvironment = onSelectEnvironment,
+                        onManageEnvironments = onManageEnvironments
+                    )
+                }
             )
         },
         floatingActionButton = {

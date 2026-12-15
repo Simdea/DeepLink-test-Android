@@ -1,6 +1,6 @@
 package com.simdea.deeplinktester.ui.tester
 
-import android.net.Uri
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.consumeWindowInsets
@@ -13,7 +13,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -21,6 +24,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -33,17 +37,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.simdea.deeplinktester.R
 import com.simdea.deeplinktester.core.model.IntentConfig
+import com.simdea.deeplinktester.core.template.EnvironmentVariableValue
+import com.simdea.deeplinktester.core.validation.UriValidator
 import com.simdea.deeplinktester.data.Deeplink
+import com.simdea.deeplinktester.data.EnvironmentWithVariables
 import com.simdea.deeplinktester.platform.HandlerPreviewResult
+import com.simdea.deeplinktester.ui.composables.EnvironmentSelectorChip
 import com.simdea.deeplinktester.ui.composables.ImportAdbCommandDialog
 import com.simdea.deeplinktester.ui.composables.IntentLabSection
 import com.simdea.deeplinktester.ui.composables.UriEditor
 import com.simdea.deeplinktester.ui.composables.copyAdbCommandToClipboard
 import com.simdea.deeplinktester.ui.composables.readClipboardText
-import java.net.URI
+import com.simdea.deeplinktester.ui.environments.EnvironmentsViewModel
 
 data class Parameter(var key: String, var value: String)
 
@@ -54,7 +63,14 @@ fun TesterScreen(
     onLaunch: (Deeplink) -> Unit,
     onScanQrCode: () -> Unit,
     onPreviewHandlers: ((String, IntentConfig) -> HandlerPreviewResult)? = null,
-    onShowMessage: (String) -> Unit = {}
+    onShowMessage: (String) -> Unit = {},
+    environments: List<EnvironmentWithVariables> = emptyList(),
+    activeEnvironment: EnvironmentWithVariables? = null,
+    activeVariables: Map<String, EnvironmentVariableValue> = emptyMap(),
+    onSelectEnvironment: (Int?) -> Unit = {},
+    onManageEnvironments: () -> Unit = {},
+    onDefineVariable: ((key: String, value: String, isSecret: Boolean) -> Unit)? = null,
+    onInspect: ((String) -> Unit)? = null
 ) {
     var fullUri by remember { mutableStateOf(initialDeeplink ?: "") }
     var intentConfig by remember { mutableStateOf(IntentConfig()) }
@@ -62,6 +78,14 @@ fun TesterScreen(
     var showImportAdbDialog by remember { mutableStateOf(false) }
     var importDialogInitialText by remember { mutableStateOf("") }
     var adbImportVersion by remember { mutableIntStateOf(0) }
+    var showOverflowMenu by remember { mutableStateOf(false) }
+
+    LaunchedEffect(initialDeeplink) {
+        if (!initialDeeplink.isNullOrBlank()) {
+            fullUri = initialDeeplink
+            adbImportVersion++
+        }
+    }
 
     val context = LocalContext.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -88,20 +112,12 @@ fun TesterScreen(
 
     val submit = {
         keyboardController?.hide()
-        var isError = false
-        try {
-            if (fullUri.isNotBlank()) {
-                URI(fullUri)
-            }
-        } catch (_: Exception) {
-            isError = true
-        }
-
+        val cleanUri = fullUri.trim()
+        val isUriValid = cleanUri.isBlank() || UriValidator.isValid(cleanUri, allowTemplates = true)
         val hasComponent = !intentConfig.targetComponent.isNullOrBlank()
-        if ((fullUri.isNotBlank() && !isError) || (fullUri.isBlank() && hasComponent)) {
-            val cleanUri = fullUri.trim()
+        if ((cleanUri.isNotBlank() && isUriValid) || (cleanUri.isBlank() && hasComponent)) {
             val title = if (cleanUri.isNotEmpty()) {
-                Uri.parse(cleanUri).host ?: "Untitled"
+                UriValidator.extractHostOrFallback(cleanUri, "Untitled")
             } else {
                 intentConfig.targetComponent ?: "Intent"
             }
@@ -119,20 +135,58 @@ fun TesterScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(stringResource(id = R.string.app_name)) },
+                title = {
+                    Text(
+                        text = stringResource(id = R.string.app_name),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
                 actions = {
-                    IconButton(
-                        onClick = {
-                            copyAdbCommandToClipboard(context, fullUri, intentConfig, onShowMessage)
-                        }
-                    ) {
-                        Icon(Icons.Default.ContentCopy, contentDescription = "Copy ADB Command")
-                    }
-                    IconButton(onClick = openImportDialog) {
-                        Icon(Icons.Default.ContentPaste, contentDescription = "Paste ADB Command")
-                    }
+                    EnvironmentSelectorChip(
+                        environments = environments,
+                        activeEnvironment = activeEnvironment,
+                        onSelectEnvironment = onSelectEnvironment,
+                        onManageEnvironments = onManageEnvironments
+                    )
                     IconButton(onClick = onScanQrCode) {
                         Icon(Icons.Default.QrCodeScanner, contentDescription = "Scan QR Code")
+                    }
+                    Box {
+                        IconButton(onClick = { showOverflowMenu = true }) {
+                            Icon(Icons.Default.MoreVert, contentDescription = "More Actions")
+                        }
+                        DropdownMenu(
+                            expanded = showOverflowMenu,
+                            onDismissRequest = { showOverflowMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Copy ADB Command") },
+                                leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    val resolved = EnvironmentsViewModel.resolveForLaunch(
+                                        fullUri,
+                                        intentConfig,
+                                        activeVariables
+                                    )
+                                    copyAdbCommandToClipboard(
+                                        context,
+                                        resolved.uri,
+                                        resolved.intentConfig,
+                                        onShowMessage
+                                    )
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Paste ADB Command") },
+                                leadingIcon = { Icon(Icons.Default.ContentPaste, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    openImportDialog()
+                                }
+                            )
+                        }
                     }
                 }
             )
@@ -154,12 +208,28 @@ fun TesterScreen(
                     modifier = if (intentLabExpanded) {
                         Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 220.dp)
+                            .heightIn(max = 260.dp)
                     } else {
                         Modifier.weight(1f)
                     },
                     onClick = submit,
-                    showButton = true
+                    showButton = true,
+                    onInspect = if (onInspect != null && fullUri.isNotBlank()) {
+                        {
+                            val resolved = EnvironmentsViewModel.resolveForLaunch(
+                                fullUri.trim(),
+                                intentConfig,
+                                activeVariables
+                            )
+                            onInspect(resolved.uri)
+                        }
+                    } else {
+                        null
+                    },
+                    activeVariables = activeVariables,
+                    activeEnvironmentName = activeEnvironment?.environment?.name,
+                    onManageEnvironments = onManageEnvironments,
+                    onDefineVariable = onDefineVariable
                 )
             }
 
@@ -170,10 +240,20 @@ fun TesterScreen(
                 config = intentConfig,
                 onConfigChanged = { intentConfig = it },
                 onCopyAdb = {
-                    copyAdbCommandToClipboard(context, fullUri, intentConfig, onShowMessage)
+                    val resolved = EnvironmentsViewModel.resolveForLaunch(
+                        fullUri,
+                        intentConfig,
+                        activeVariables
+                    )
+                    copyAdbCommandToClipboard(context, resolved.uri, resolved.intentConfig, onShowMessage)
                 },
                 onOpenImportAdb = openImportDialog,
-                onPreviewHandlers = onPreviewHandlers,
+                onPreviewHandlers = onPreviewHandlers?.let { previewFn ->
+                    { uri, config ->
+                        val resolved = EnvironmentsViewModel.resolveForLaunch(uri, config, activeVariables)
+                        previewFn(resolved.uri, resolved.intentConfig)
+                    }
+                },
                 expanded = intentLabExpanded,
                 onExpandedChange = { intentLabExpanded = it },
                 modifier = if (intentLabExpanded) {

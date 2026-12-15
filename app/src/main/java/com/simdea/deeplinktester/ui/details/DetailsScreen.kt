@@ -1,6 +1,7 @@
 package com.simdea.deeplinktester.ui.details
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -14,19 +15,26 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ManageSearch
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.StarOutline
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
@@ -45,13 +53,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.simdea.deeplinktester.core.model.IntentConfig
+import com.simdea.deeplinktester.core.template.EnvironmentVariableValue
+import com.simdea.deeplinktester.core.validation.UriValidator
 import com.simdea.deeplinktester.data.Collection
 import com.simdea.deeplinktester.data.Deeplink
 import com.simdea.deeplinktester.data.DeeplinkWithCollections
+import com.simdea.deeplinktester.data.EnvironmentWithVariables
 import com.simdea.deeplinktester.platform.HandlerPreviewResult
 import com.simdea.deeplinktester.ui.composables.AddToCollectionDialog
+import com.simdea.deeplinktester.ui.composables.EnvironmentSelectorChip
 import com.simdea.deeplinktester.ui.composables.ImportAdbCommandDialog
 import com.simdea.deeplinktester.ui.composables.IntentLabSection
 import com.simdea.deeplinktester.ui.composables.PrimaryButton
@@ -59,8 +72,8 @@ import com.simdea.deeplinktester.ui.composables.SecondaryButton
 import com.simdea.deeplinktester.ui.composables.UriEditor
 import com.simdea.deeplinktester.ui.composables.copyAdbCommandToClipboard
 import com.simdea.deeplinktester.ui.composables.readClipboardText
+import com.simdea.deeplinktester.ui.environments.EnvironmentsViewModel
 import kotlinx.coroutines.launch
-import java.net.URI
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -76,7 +89,14 @@ fun DetailsScreen(
     onRemoveDeeplinkFromCollection: (Int, Int) -> Unit,
     snackbarHostState: SnackbarHostState,
     onDataChanged: () -> Unit,
-    onPreviewHandlers: ((String, IntentConfig) -> HandlerPreviewResult)? = null
+    onPreviewHandlers: ((String, IntentConfig) -> HandlerPreviewResult)? = null,
+    environments: List<EnvironmentWithVariables> = emptyList(),
+    activeEnvironment: EnvironmentWithVariables? = null,
+    activeVariables: Map<String, EnvironmentVariableValue> = emptyMap(),
+    onSelectEnvironment: (Int?) -> Unit = {},
+    onManageEnvironments: () -> Unit = {},
+    onDefineVariable: ((key: String, value: String, isSecret: Boolean) -> Unit)? = null,
+    onInspect: ((String) -> Unit)? = null
 ) {
     val deeplink = deeplinkWithCollections.deeplink
     var title by remember { mutableStateOf(deeplink.title) }
@@ -91,6 +111,7 @@ fun DetailsScreen(
     var showImportAdbDialog by remember { mutableStateOf(false) }
     var importDialogInitialText by remember { mutableStateOf("") }
     var adbImportVersion by remember { mutableIntStateOf(0) }
+    var showOverflowMenu by remember { mutableStateOf(false) }
 
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -150,21 +171,14 @@ fun DetailsScreen(
     }
 
     val submit = { shouldLaunch: Boolean ->
-        var isError = false
-        try {
-            if (fullUri.isNotBlank()) {
-                URI(fullUri)
-            }
-        } catch (_: Exception) {
-            isError = true
-        }
-
+        val cleanUri = fullUri.trim()
+        val isUriValid = cleanUri.isBlank() || UriValidator.isValid(cleanUri, allowTemplates = true)
         val hasComponent = !intentConfig.targetComponent.isNullOrBlank()
-        if ((fullUri.isNotBlank() && !isError) || (fullUri.isBlank() && hasComponent)) {
+        if ((cleanUri.isNotBlank() && isUriValid) || (cleanUri.isBlank() && hasComponent)) {
             val configJson = if (intentConfig.isDefault()) null else intentConfig.toJson()
             val updatedDeeplink = deeplink.copy(
                 title = title,
-                deeplink = fullUri.trim(),
+                deeplink = cleanUri,
                 intentConfigJson = configJson
             )
             onSaveAndLaunch(updatedDeeplink, shouldLaunch)
@@ -175,23 +189,25 @@ fun DetailsScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Deeplink Details") },
+                title = {
+                    Text(
+                        text = "Details",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
                 navigationIcon = {
                     IconButton(onClick = onNavigateUp) {
-                        Icon(Icons.Default.ArrowBack, contentDescription = "Back")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
                 actions = {
-                    IconButton(
-                        onClick = {
-                            copyAdbCommandToClipboard(context, fullUri, intentConfig, showMessage)
-                        }
-                    ) {
-                        Icon(Icons.Default.ContentCopy, contentDescription = "Copy ADB Command")
-                    }
-                    IconButton(onClick = openImportDialog) {
-                        Icon(Icons.Default.ContentPaste, contentDescription = "Paste ADB Command")
-                    }
+                    EnvironmentSelectorChip(
+                        environments = environments,
+                        activeEnvironment = activeEnvironment,
+                        onSelectEnvironment = onSelectEnvironment,
+                        onManageEnvironments = onManageEnvironments
+                    )
                     IconButton(onClick = {
                         submit(false)
                         showMessage("Deeplink saved")
@@ -209,6 +225,51 @@ fun DetailsScreen(
                             if (deeplink.isFavorite) Icons.Filled.Star else Icons.Outlined.StarOutline,
                             contentDescription = "Favorite"
                         )
+                    }
+                    Box {
+                        IconButton(onClick = { showOverflowMenu = true }) {
+                            Icon(Icons.Default.MoreVert, contentDescription = "More Actions")
+                        }
+                        DropdownMenu(
+                            expanded = showOverflowMenu,
+                            onDismissRequest = { showOverflowMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Copy ADB Command") },
+                                leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    val resolved = EnvironmentsViewModel.resolveForLaunch(
+                                        fullUri,
+                                        intentConfig,
+                                        activeVariables
+                                    )
+                                    copyAdbCommandToClipboard(
+                                        context,
+                                        resolved.uri,
+                                        resolved.intentConfig,
+                                        showMessage
+                                    )
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Paste ADB Command") },
+                                leadingIcon = { Icon(Icons.Default.ContentPaste, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    openImportDialog()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Delete") },
+                                leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onDelete(deeplink)
+                                    showMessage("Deeplink deleted")
+                                }
+                            )
+                        }
                     }
                 }
             )
@@ -241,7 +302,11 @@ fun DetailsScreen(
                             .heightIn(max = 200.dp)
                     } else {
                         Modifier.weight(1f)
-                    }
+                    },
+                    activeVariables = activeVariables,
+                    activeEnvironmentName = activeEnvironment?.environment?.name,
+                    onManageEnvironments = onManageEnvironments,
+                    onDefineVariable = onDefineVariable
                 )
             }
 
@@ -252,10 +317,20 @@ fun DetailsScreen(
                 config = intentConfig,
                 onConfigChanged = { intentConfig = it },
                 onCopyAdb = {
-                    copyAdbCommandToClipboard(context, fullUri, intentConfig, showMessage)
+                    val resolved = EnvironmentsViewModel.resolveForLaunch(
+                        fullUri,
+                        intentConfig,
+                        activeVariables
+                    )
+                    copyAdbCommandToClipboard(context, resolved.uri, resolved.intentConfig, showMessage)
                 },
                 onOpenImportAdb = openImportDialog,
-                onPreviewHandlers = onPreviewHandlers,
+                onPreviewHandlers = onPreviewHandlers?.let { previewFn ->
+                    { uri, config ->
+                        val resolved = EnvironmentsViewModel.resolveForLaunch(uri, config, activeVariables)
+                        previewFn(resolved.uri, resolved.intentConfig)
+                    }
+                },
                 expanded = intentLabExpanded,
                 onExpandedChange = { intentLabExpanded = it },
                 modifier = if (intentLabExpanded) {
@@ -317,17 +392,40 @@ fun DetailsScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp)
+                    .padding(vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                SecondaryButton(
-                    text = "Delete",
-                    onClick = {
-                        onDelete(deeplink)
-                        showMessage("Deeplink deleted")
-                    },
-                    modifier = Modifier.weight(1f)
-                )
+                if (onInspect != null && fullUri.isNotBlank()) {
+                    OutlinedButton(
+                        onClick = {
+                            val resolved = EnvironmentsViewModel.resolveForLaunch(
+                                fullUri.trim(),
+                                intentConfig,
+                                activeVariables
+                            )
+                            onInspect(resolved.uri)
+                        },
+                        modifier = Modifier.height(56.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ManageSearch,
+                            contentDescription = "Inspect",
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Inspect")
+                    }
+                } else {
+                    SecondaryButton(
+                        text = "Delete",
+                        onClick = {
+                            onDelete(deeplink)
+                            showMessage("Deeplink deleted")
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
                 PrimaryButton(
                     text = "Save & Launch",
                     onClick = { submit(true) },

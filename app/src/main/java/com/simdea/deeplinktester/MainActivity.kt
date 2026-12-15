@@ -1,6 +1,7 @@
 package com.simdea.deeplinktester
 
 import android.graphics.Color
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -9,22 +10,45 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.automirrored.filled.ManageSearch
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.outlined.CollectionsBookmark
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Science
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.tooling.preview.Preview
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -35,33 +59,33 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.google.android.gms.ads.MobileAds
-import com.simdea.deeplinktester.ui.ads.BannerAd
-import com.simdea.deeplinktester.ui.history.HistoryScreen
+import com.simdea.deeplinktester.core.model.DeepLinkBundleV2
+import com.simdea.deeplinktester.core.model.IntentConfig
 import com.simdea.deeplinktester.data.Deeplink
 import com.simdea.deeplinktester.data.preferences.ThemeOption
 import com.simdea.deeplinktester.platform.LaunchResult
-import com.simdea.deeplinktester.ui.history.HistoryViewModel
-import com.simdea.deeplinktester.ui.scanner.QrCodeScannerScreen
-import androidx.compose.foundation.isSystemInDarkTheme
+import com.simdea.deeplinktester.ui.ads.BannerAd
+import com.simdea.deeplinktester.ui.collectiondetails.CollectionDetailsScreen
 import com.simdea.deeplinktester.ui.collections.CollectionsScreen
+import com.simdea.deeplinktester.ui.details.DetailsScreen
+import com.simdea.deeplinktester.ui.diagnostics.DiagnosticsScreen
+import com.simdea.deeplinktester.ui.diagnostics.DiagnosticsViewModel
+import com.simdea.deeplinktester.ui.environments.EnvironmentsScreen
+import com.simdea.deeplinktester.ui.environments.EnvironmentsViewModel
+import com.simdea.deeplinktester.ui.history.HistoryScreen
+import com.simdea.deeplinktester.ui.history.HistoryViewModel
 import com.simdea.deeplinktester.ui.main.MainViewModel
-import com.simdea.deeplinktester.ui.tester.TesterScreen
 import com.simdea.deeplinktester.ui.onboarding.OnboardingScreen
 import com.simdea.deeplinktester.ui.onboarding.OnboardingViewModel
+import com.simdea.deeplinktester.ui.scanner.QrCodeScannerScreen
+import com.simdea.deeplinktester.ui.settings.ExportBundleOptions
 import com.simdea.deeplinktester.ui.settings.SettingsScreen
-import com.simdea.deeplinktester.ui.details.DetailsScreen
-import com.simdea.deeplinktester.ui.collectiondetails.CollectionDetailsScreen
 import com.simdea.deeplinktester.ui.settings.SettingsViewModel
+import com.simdea.deeplinktester.ui.tester.TesterScreen
 import com.simdea.deeplinktester.ui.theme.DeepLinkTestAndroidTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.net.URLEncoder
-import androidx.compose.material.icons.outlined.History
-import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.CollectionsBookmark
-import androidx.compose.material.icons.outlined.Science
-import androidx.core.graphics.toColorInt
 
 sealed class Screen(val route: String, val resourceId: Int, val icon: @Composable () -> Unit) {
     object Splash : Screen("splash", 0, { /* No icon */ })
@@ -71,6 +95,11 @@ sealed class Screen(val route: String, val resourceId: Int, val icon: @Composabl
     object Settings : Screen("settings", R.string.settings_screen_title, { Icon(Icons.Outlined.Settings, contentDescription = null) })
     object QrScanner : Screen("qrScanner", R.string.qr_scanner_title, { Icon(Icons.Filled.QrCodeScanner, contentDescription = null) })
     object Onboarding : Screen("onboarding", R.string.onboarding_screen_title, { Icon(Icons.Filled.Info, contentDescription = null) })
+    object Environments : Screen("environments", R.string.environments_screen_title, { Icon(Icons.Filled.Layers, contentDescription = null) })
+    object Diagnostics : Screen("diagnostics?url={url}", R.string.diagnostics_screen_title, { Icon(Icons.AutoMirrored.Filled.ManageSearch, contentDescription = null) }) {
+        fun createRoute(url: String? = null): String =
+            if (url.isNullOrBlank()) "diagnostics" else "diagnostics?url=${Uri.encode(url)}"
+    }
     object Details : Screen("details/{deeplinkId}", R.string.details_screen_title, { Icon(Icons.Filled.Info, contentDescription = null) }) {
         fun createRoute(deeplinkId: Int) = "details/$deeplinkId"
     }
@@ -138,36 +167,84 @@ fun AppNavigation() {
     val historyViewModel: HistoryViewModel = viewModel(
         factory = HistoryViewModel.HistoryViewModelFactory(appContainer)
     )
+    val environmentsViewModel: EnvironmentsViewModel = viewModel(
+        factory = appContainer.environmentsViewModelFactory()
+    )
+    val environments by environmentsViewModel.environments.collectAsState()
+    val activeEnvironmentId by environmentsViewModel.activeEnvironmentId.collectAsState()
+    val activeEnvironment by environmentsViewModel.activeEnvironment.collectAsState()
+    val activeVariables by environmentsViewModel.activeVariablesMap.collectAsState()
+
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val bundleCodec = appContainer.collectionBundleCodec
     val intentLauncher = appContainer.intentLauncher
 
-    val launchDeeplink: (Deeplink) -> Unit = { deeplink ->
-        val result = intentLauncher.launch(deeplink)
-        val (message, duration) = when (result) {
-            is LaunchResult.Success -> {
-                val target = result.resolvedActivity ?: result.resolvedPackage
-                val text = if (target != null) "Launched → $target" else "Intent launched"
-                text to SnackbarDuration.Short
-            }
-            is LaunchResult.NoMatchingHandler -> {
-                val text = if (result.uri.isNotBlank()) {
-                    "No app found to handle ${result.uri}"
-                } else {
-                    context.getString(R.string.activity_not_found_error)
-                }
-                text to SnackbarDuration.Short
-            }
-            is LaunchResult.SecurityBlocked -> {
-                "SecurityException: ${result.message}" to SnackbarDuration.Long
-            }
-            is LaunchResult.InvalidInput -> {
-                "Invalid intent: ${result.reason}" to SnackbarDuration.Long
+    var pendingExportOptions by remember { mutableStateOf(ExportBundleOptions()) }
+    var pendingImportBundle by remember { mutableStateOf<DeepLinkBundleV2?>(null) }
+
+    val navigateToEnvironments: () -> Unit = {
+        navController.navigate(Screen.Environments.route) {
+            launchSingleTop = true
+        }
+    }
+
+    val navigateToDiagnostics: (String) -> Unit = { rawUrl ->
+        val resolvedUrl = environmentsViewModel.resolveTemplate(rawUrl, maskSecrets = false).resolved
+        navController.navigate(Screen.Diagnostics.createRoute(resolvedUrl)) {
+            launchSingleTop = true
+        }
+    }
+
+    val defineVariableInActiveEnv: ((String, String, Boolean) -> Unit)? =
+        activeEnvironment?.environment?.id?.let { envId ->
+            { key, value, isSecret ->
+                environmentsViewModel.upsertVariable(
+                    environmentId = envId,
+                    key = key,
+                    value = value,
+                    isSecret = isSecret
+                )
             }
         }
-        scope.launch {
-            snackbarHostState.showSnackbar(message = message, duration = duration)
+
+    val launchDeeplink: (Deeplink) -> Unit = { deeplink ->
+        val rawConfig = IntentConfig.fromJsonOrNull(deeplink.intentConfigJson) ?: IntentConfig()
+        val resolved = environmentsViewModel.resolveForLaunch(deeplink.deeplink, rawConfig)
+        if (resolved.missingKeys.isNotEmpty()) {
+            scope.launch {
+                snackbarHostState.showSnackbar(
+                    message = "Missing variable(s): ${resolved.missingKeys.joinToString(", ")}",
+                    duration = SnackbarDuration.Long
+                )
+            }
+        } else {
+            val result = intentLauncher.launch(resolved.uri, resolved.intentConfig)
+            val (message, duration) = when (result) {
+                is LaunchResult.Success -> {
+                    val target = result.resolvedActivity ?: result.resolvedPackage
+                    val text = if (target != null) "Launched → $target" else "Intent launched"
+                    text to SnackbarDuration.Short
+                }
+                is LaunchResult.NoMatchingHandler -> {
+                    val safeUri = environmentsViewModel.redactSecrets(result.uri)
+                    val text = if (safeUri.isNotBlank()) {
+                        "No app found to handle $safeUri"
+                    } else {
+                        context.getString(R.string.activity_not_found_error)
+                    }
+                    text to SnackbarDuration.Short
+                }
+                is LaunchResult.SecurityBlocked -> {
+                    "SecurityException: ${result.message}" to SnackbarDuration.Long
+                }
+                is LaunchResult.InvalidInput -> {
+                    "Invalid intent: ${result.reason}" to SnackbarDuration.Long
+                }
+            }
+            scope.launch {
+                snackbarHostState.showSnackbar(message = message, duration = duration)
+            }
         }
     }
 
@@ -175,10 +252,17 @@ fun AppNavigation() {
         contract = ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
         uri?.let {
+            val options = pendingExportOptions
             scope.launch {
                 runCatching {
-                    val bundle = historyViewModel.buildExportBundle()
-                    val json = bundleCodec.encode(bundle)
+                    val bundle = historyViewModel.buildExportBundle(
+                        selectedCollectionIds = options.selectedCollectionIds,
+                        includeEnvironments = options.includeEnvironments
+                    )
+                    val json = bundleCodec.encode(
+                        bundle = bundle,
+                        includeSecrets = !options.stripSecrets
+                    )
                     withContext(Dispatchers.IO) {
                         context.contentResolver.openOutputStream(it)?.use { outputStream ->
                             outputStream.write(json.toByteArray(Charsets.UTF_8))
@@ -187,8 +271,9 @@ fun AppNavigation() {
                     bundle
                 }.onSuccess { bundle ->
                     val linkCount = bundle.collections.sumOf { col -> col.items.size } + bundle.deeplinks.size
+                    val envCount = bundle.environments.size
                     snackbarHostState.showSnackbar(
-                        message = "Exported ${bundle.collections.size} collections and $linkCount links",
+                        message = "Exported ${bundle.collections.size} collections, $linkCount links, $envCount environments",
                         duration = SnackbarDuration.Short
                     )
                 }.onFailure { error ->
@@ -212,13 +297,9 @@ fun AppNavigation() {
                             inputStream.bufferedReader(Charsets.UTF_8).readText()
                         } ?: error("Unable to open input stream")
                     }
-                    val bundle = bundleCodec.decode(json)
-                    historyViewModel.importBundle(bundle)
-                }.onSuccess { result ->
-                    snackbarHostState.showSnackbar(
-                        message = "Imported ${result.addedDeeplinks} links (${result.linkedCollections} collection links)",
-                        duration = SnackbarDuration.Short
-                    )
+                    bundleCodec.decode(json)
+                }.onSuccess { bundle ->
+                    pendingImportBundle = bundle
                 }.onFailure { error ->
                     snackbarHostState.showSnackbar(
                         message = "Import failed: ${error.localizedMessage ?: "Invalid JSON format"}",
@@ -244,7 +325,9 @@ fun AppNavigation() {
                         BannerAd()
                         NavigationBar {
                             items.forEach { screen ->
-                                val isSelected = currentDestination?.hierarchy?.any { dest -> dest.route?.startsWith(screen.route) == true } == true
+                                val isSelected = currentDestination?.hierarchy?.any { dest ->
+                                    dest.route?.startsWith(screen.route) == true
+                                } == true
                                 NavigationBarItem(
                                     icon = { screen.icon() },
                                     label = { Text(stringResource(screen.resourceId)) },
@@ -291,179 +374,294 @@ fun AppNavigation() {
                 }
                 composable(
                     route = "${Screen.Main.route}?deeplink={deeplink}",
-                        arguments = listOf(navArgument("deeplink") {
-                            type = NavType.StringType
-                            nullable = true
-                        })
-                    ) { backStackEntry ->
-                        TesterScreen(
-                            initialDeeplink = backStackEntry.arguments?.getString("deeplink"),
-                            onLaunch = { deeplink ->
-                                historyViewModel.addDeeplink(deeplink)
-                                launchDeeplink(deeplink)
-                            },
-                            onScanQrCode = { navController.navigate(Screen.QrScanner.route) },
-                            onPreviewHandlers = { uri, config ->
-                                intentLauncher.previewHandlers(uri, config)
-                            },
-                            onShowMessage = { message ->
-                                scope.launch {
-                                    snackbarHostState.showSnackbar(
-                                        message = message,
-                                        duration = SnackbarDuration.Short
-                                    )
-                                }
+                    arguments = listOf(navArgument("deeplink") {
+                        type = NavType.StringType
+                        nullable = true
+                    })
+                ) { backStackEntry ->
+                    TesterScreen(
+                        initialDeeplink = backStackEntry.arguments?.getString("deeplink"),
+                        onLaunch = { deeplink ->
+                            historyViewModel.addDeeplink(deeplink)
+                            launchDeeplink(deeplink)
+                        },
+                        onScanQrCode = { navController.navigate(Screen.QrScanner.route) },
+                        onPreviewHandlers = { uri, config ->
+                            intentLauncher.previewHandlers(uri, config)
+                        },
+                        onShowMessage = { message ->
+                            scope.launch {
+                                snackbarHostState.showSnackbar(
+                                    message = message,
+                                    duration = SnackbarDuration.Short
+                                )
                             }
-                        )
-                    }
-                    composable(Screen.Onboarding.route) {
-                        val onboardingViewModel: OnboardingViewModel = viewModel(
-                            factory = OnboardingViewModel.provideFactory(appContainer)
-                        )
-                        OnboardingScreen(
-                            onOnboardingCompleted = {
-                                onboardingViewModel.completeOnboarding()
-                                navController.navigate(Screen.Main.route) {
-                                    popUpTo(Screen.Onboarding.route) { inclusive = true }
-                                }
+                        },
+                        environments = environments,
+                        activeEnvironment = activeEnvironment,
+                        activeVariables = activeVariables,
+                        onSelectEnvironment = environmentsViewModel::selectEnvironment,
+                        onManageEnvironments = navigateToEnvironments,
+                        onDefineVariable = defineVariableInActiveEnv,
+                        onInspect = navigateToDiagnostics
+                    )
+                }
+                composable(Screen.Onboarding.route) {
+                    val onboardingViewModel: OnboardingViewModel = viewModel(
+                        factory = OnboardingViewModel.provideFactory(appContainer)
+                    )
+                    OnboardingScreen(
+                        onOnboardingCompleted = {
+                            onboardingViewModel.completeOnboarding()
+                            navController.navigate(Screen.Main.route) {
+                                popUpTo(Screen.Onboarding.route) { inclusive = true }
                             }
-                        )
+                        }
+                    )
+                }
+                composable(Screen.History.route) {
+                    val history by historyViewModel.history.collectAsState()
+                    val collections by historyViewModel.collections.collectAsState()
+                    val showOnlyFavorites by historyViewModel.showOnlyFavorites.collectAsState()
+                    val searchQuery by historyViewModel.searchQuery.collectAsState()
+                    val selectedCollectionId by historyViewModel.selectedCollectionId.collectAsState()
+                    HistoryScreen(
+                        history = history,
+                        collections = collections,
+                        showOnlyFavorites = showOnlyFavorites,
+                        searchQuery = searchQuery,
+                        selectedCollectionId = selectedCollectionId,
+                        onItemClick = { deeplinkId ->
+                            historyViewModel.selectDeeplink(deeplinkId)
+                            navController.navigate(Screen.Details.createRoute(deeplinkId))
+                        },
+                        onToggleShowOnlyFavorites = { historyViewModel.toggleShowOnlyFavorites() },
+                        onSearchQueryChanged = { historyViewModel.onSearchQueryChanged(it) },
+                        onCollectionSelected = { historyViewModel.onCollectionSelected(it) },
+                        onRetry = { deeplink ->
+                            launchDeeplink(deeplink)
+                        },
+                        onRemove = { historyViewModel.removeDeeplink(it) },
+                        onToggleFavorite = { historyViewModel.toggleFavorite(it) },
+                        onAddCollection = { historyViewModel.addCollection(it) },
+                        onAddDeeplinkToCollection = { deeplinkId, collectionId ->
+                            historyViewModel.addDeeplinkToCollection(deeplinkId, collectionId)
+                        },
+                        onRemoveDeeplinkFromCollection = { deeplinkId, collectionId ->
+                            historyViewModel.removeDeeplinkFromCollection(deeplinkId, collectionId)
+                        },
+                        snackbarHostState = snackbarHostState,
+                        environments = environments,
+                        activeEnvironment = activeEnvironment,
+                        onSelectEnvironment = environmentsViewModel::selectEnvironment,
+                        onManageEnvironments = navigateToEnvironments,
+                        onInspect = { deeplink -> navigateToDiagnostics(deeplink.deeplink) }
+                    )
+                }
+                composable(Screen.Collections.route) {
+                    val collections by historyViewModel.collectionsWithDeeplinkCount.collectAsState()
+                    val searchQuery by historyViewModel.collectionSearchQuery.collectAsState()
+                    CollectionsScreen(
+                        collections = collections,
+                        searchQuery = searchQuery,
+                        onSearchQueryChanged = { historyViewModel.onCollectionSearchQueryChanged(it) },
+                        onAddCollection = { historyViewModel.addCollection(it) },
+                        onCollectionClick = { collectionId ->
+                            historyViewModel.onCollectionSelected(collectionId)
+                            navController.navigate(Screen.CollectionDetails.createRoute(collectionId))
+                        },
+                        onUpdateCollection = { historyViewModel.updateCollection(it) },
+                        onDeleteCollection = { historyViewModel.deleteCollection(it) },
+                        snackbarHostState = snackbarHostState,
+                        environments = environments,
+                        activeEnvironment = activeEnvironment,
+                        onSelectEnvironment = environmentsViewModel::selectEnvironment,
+                        onManageEnvironments = navigateToEnvironments
+                    )
+                }
+                composable(
+                    route = Screen.CollectionDetails.route,
+                    arguments = listOf(navArgument("collectionId") { type = NavType.IntType })
+                ) {
+                    val collectionId by historyViewModel.selectedCollectionId.collectAsState()
+                    val collection = historyViewModel.collections.collectAsState().value.find {
+                        it.collectionId == collectionId
                     }
-                    composable(Screen.History.route) {
-                        val history by historyViewModel.history.collectAsState()
-                        val collections by historyViewModel.collections.collectAsState()
-                        val showOnlyFavorites by historyViewModel.showOnlyFavorites.collectAsState()
-                        val searchQuery by historyViewModel.searchQuery.collectAsState()
-                        val selectedCollectionId by historyViewModel.selectedCollectionId.collectAsState()
-                        HistoryScreen(
-                            history = history,
-                            collections = collections,
-                            showOnlyFavorites = showOnlyFavorites,
-                            searchQuery = searchQuery,
-                            selectedCollectionId = selectedCollectionId,
+                    val deeplinks by historyViewModel.deeplinksInSelectedCollection.collectAsState()
+
+                    if (collection != null) {
+                        CollectionDetailsScreen(
+                            collectionName = collection.name,
+                            deeplinks = deeplinks,
+                            onNavigateUp = { navController.navigateUp() },
                             onItemClick = { deeplinkId ->
                                 historyViewModel.selectDeeplink(deeplinkId)
                                 navController.navigate(Screen.Details.createRoute(deeplinkId))
                             },
-                            onToggleShowOnlyFavorites = { historyViewModel.toggleShowOnlyFavorites() },
-                            onSearchQueryChanged = { historyViewModel.onSearchQueryChanged(it) },
-                            onCollectionSelected = { historyViewModel.onCollectionSelected(it) },
                             onRetry = { deeplink ->
                                 launchDeeplink(deeplink)
                             },
                             onRemove = { historyViewModel.removeDeeplink(it) },
                             onToggleFavorite = { historyViewModel.toggleFavorite(it) },
-                            onAddCollection = { historyViewModel.addCollection(it) },
-                            onAddDeeplinkToCollection = { deeplinkId, collectionId ->
-                                historyViewModel.addDeeplinkToCollection(deeplinkId, collectionId)
-                            },
-                            onRemoveDeeplinkFromCollection = { deeplinkId, collectionId ->
-                                historyViewModel.removeDeeplinkFromCollection(deeplinkId, collectionId)
-                            },
-                            snackbarHostState = snackbarHostState
+                            environments = environments,
+                            activeEnvironment = activeEnvironment,
+                            onSelectEnvironment = environmentsViewModel::selectEnvironment,
+                            onManageEnvironments = navigateToEnvironments,
+                            onInspect = { deeplink -> navigateToDiagnostics(deeplink.deeplink) }
                         )
                     }
-                    composable(Screen.Collections.route) {
-                        val collections by historyViewModel.collectionsWithDeeplinkCount.collectAsState()
-                        val searchQuery by historyViewModel.collectionSearchQuery.collectAsState()
-                        CollectionsScreen(
-                            collections = collections,
-                            searchQuery = searchQuery,
-                            onSearchQueryChanged = { historyViewModel.onCollectionSearchQueryChanged(it) },
-                            onAddCollection = { historyViewModel.addCollection(it) },
-                            onCollectionClick = { collectionId ->
-                                historyViewModel.onCollectionSelected(collectionId)
-                                navController.navigate(Screen.CollectionDetails.createRoute(collectionId))
-                            },
-                            onUpdateCollection = { historyViewModel.updateCollection(it) },
-                            onDeleteCollection = { historyViewModel.deleteCollection(it) },
-                            snackbarHostState = snackbarHostState
-                        )
-                    }
-                    composable(
-                        route = Screen.CollectionDetails.route,
-                        arguments = listOf(navArgument("collectionId") { type = NavType.IntType })
-                    ) {
-                        val collectionId by historyViewModel.selectedCollectionId.collectAsState()
-                        val collection = historyViewModel.collections.collectAsState().value.find { it.collectionId == collectionId }
-                        val deeplinks by historyViewModel.deeplinksInSelectedCollection.collectAsState()
+                }
+                composable(Screen.Settings.route) {
+                    val settingsViewModel: SettingsViewModel = viewModel(
+                        factory = SettingsViewModel.provideFactory(appContainer)
+                    )
+                    val themeOptionState by settingsViewModel.themeOptionFlow.collectAsState(initial = ThemeOption.SYSTEM)
+                    val collections by historyViewModel.collections.collectAsState()
 
-                        if (collection != null) {
-                            CollectionDetailsScreen(
-                                collectionName = collection.name,
-                                deeplinks = deeplinks,
-                                onNavigateUp = { navController.navigateUp() },
-                                onItemClick = { deeplinkId ->
-                                    historyViewModel.selectDeeplink(deeplinkId)
-                                    navController.navigate(Screen.Details.createRoute(deeplinkId))
-                                },
-                                onRetry = { deeplink ->
-                                    launchDeeplink(deeplink)
-                                },
-                                onRemove = { historyViewModel.removeDeeplink(it) },
-                                onToggleFavorite = { historyViewModel.toggleFavorite(it) }
-                            )
+                    SettingsScreen(
+                        onExport = { options ->
+                            pendingExportOptions = options
+                            exportLauncher.launch("deeplink-collection.json")
+                        },
+                        onImport = { importLauncher.launch(arrayOf("*/*")) },
+                        onManageEnvironments = navigateToEnvironments,
+                        collections = collections,
+                        environmentCount = environments.size,
+                        activeEnvironmentName = activeEnvironment?.environment?.name,
+                        pendingImportBundle = pendingImportBundle,
+                        onConfirmImport = { bundle ->
+                            pendingImportBundle = null
+                            scope.launch {
+                                runCatching {
+                                    historyViewModel.importBundle(bundle)
+                                }.onSuccess { result ->
+                                    val envParts = result.createdEnvironments + result.updatedEnvironments
+                                    snackbarHostState.showSnackbar(
+                                        message = "Imported ${result.addedDeeplinks} links (${result.linkedCollections} collection links, $envParts envs)",
+                                        duration = SnackbarDuration.Short
+                                    )
+                                }.onFailure { error ->
+                                    snackbarHostState.showSnackbar(
+                                        message = "Import failed: ${error.localizedMessage ?: "Unknown error"}",
+                                        duration = SnackbarDuration.Long
+                                    )
+                                }
+                            }
+                        },
+                        onDismissImport = { pendingImportBundle = null },
+                        themeOption = themeOptionState,
+                        onThemeOptionSelected = { settingsViewModel.updateThemeOption(it) }
+                    )
+                }
+                composable(Screen.Environments.route) {
+                    EnvironmentsScreen(
+                        environments = environments,
+                        activeEnvironmentId = activeEnvironmentId,
+                        onSelectEnvironment = environmentsViewModel::selectEnvironment,
+                        onCreateEnvironment = { name -> environmentsViewModel.createEnvironment(name) },
+                        onRenameEnvironment = environmentsViewModel::renameEnvironment,
+                        onDuplicateEnvironment = { env, name ->
+                            environmentsViewModel.duplicateEnvironment(env, newName = name)
+                        },
+                        onDeleteEnvironment = environmentsViewModel::deleteEnvironment,
+                        onUpsertVariable = environmentsViewModel::upsertVariable,
+                        onDeleteVariable = environmentsViewModel::deleteVariable,
+                        snackbarHostState = snackbarHostState,
+                        onNavigateBack = { navController.navigateUp() }
+                    )
+                }
+                composable(
+                    route = Screen.Diagnostics.route,
+                    arguments = listOf(navArgument("url") {
+                        type = NavType.StringType
+                        nullable = true
+                    })
+                ) { backStackEntry ->
+                    val initialUrl = backStackEntry.arguments?.getString("url")
+                    val diagnosticsViewModel: DiagnosticsViewModel = viewModel(
+                        factory = appContainer.diagnosticsViewModelFactory(initialUrl)
+                    )
+                    LaunchedEffect(initialUrl) {
+                        if (!initialUrl.isNullOrBlank()) {
+                            diagnosticsViewModel.inspectAll()
                         }
                     }
-                    composable(Screen.Settings.route) {
-                        val settingsViewModel: SettingsViewModel = viewModel(
-                            factory = SettingsViewModel.provideFactory(appContainer)
-                        )
-                        val themeOption by settingsViewModel.themeOptionFlow.collectAsState(initial = ThemeOption.SYSTEM)
-                        SettingsScreen(
-                            onExport = { exportLauncher.launch("deeplink-collection.json") },
-                            onImport = { importLauncher.launch(arrayOf("*/*")) },
-                            themeOption = themeOption,
-                            onThemeOptionSelected = { settingsViewModel.updateThemeOption(it) }
-                        )
-                    }
-                    composable(
-                        route = Screen.Details.route,
-                        arguments = listOf(navArgument("deeplinkId") { type = NavType.IntType })
-                    ) {
-                        val deeplinkWithCollections by historyViewModel.selectedDeeplink.collectAsState()
-                        val allCollections by historyViewModel.collections.collectAsState()
-
-                        val currentDeeplinkWithCollections = deeplinkWithCollections
-                        if (currentDeeplinkWithCollections != null) {
-                            DetailsScreen(
-                                deeplinkWithCollections = currentDeeplinkWithCollections,
-                                allCollections = allCollections,
-                                onNavigateUp = { navController.navigateUp() },
-                                onSaveAndLaunch = { updatedDeeplink, shouldLaunch ->
-                                    historyViewModel.updateDeeplink(updatedDeeplink)
-                                    if (shouldLaunch) {
-                                        launchDeeplink(updatedDeeplink)
-                                    }
-                                },
-                                onDelete = {
-                                    historyViewModel.removeDeeplink(currentDeeplinkWithCollections.deeplink)
-                                    navController.navigateUp()
-                                },
-                                onToggleFavorite = { historyViewModel.toggleFavorite(currentDeeplinkWithCollections.deeplink) },
-                                onAddCollectionAndGetId = historyViewModel::addCollectionAndGetId,
-                                onAddDeeplinkToCollection = { dId, cId -> historyViewModel.addDeeplinkToCollection(dId, cId) },
-                                onRemoveDeeplinkFromCollection = { dId, cId -> historyViewModel.removeDeeplinkFromCollection(dId, cId) },
-                                snackbarHostState = snackbarHostState,
-                                onDataChanged = { historyViewModel.triggerRefresh() },
-                                onPreviewHandlers = { uri, config ->
-                                    intentLauncher.previewHandlers(uri, config)
+                    DiagnosticsScreen(
+                        viewModel = diagnosticsViewModel,
+                        onNavigateUp = { navController.navigateUp() },
+                        onOpenInTester = { targetUrl ->
+                            val encoded = Uri.encode(targetUrl)
+                            navController.navigate("${Screen.Main.route}?deeplink=$encoded") {
+                                popUpTo(navController.graph.findStartDestination().id) {
+                                    inclusive = true
                                 }
-                            )
+                                launchSingleTop = true
+                            }
+                        },
+                        onExplainWithAi = {
+                            scope.launch {
+                                snackbarHostState.showSnackbar(
+                                    message = "AI Copilot diagnosis will be enabled in Step 4.",
+                                    duration = SnackbarDuration.Short
+                                )
+                            }
                         }
-                    }
-                    composable(Screen.QrScanner.route) {
-                        QrCodeScannerScreen(
-                            onQrCodeScanned = { deeplink ->
-                                val encodedDeeplink = URLEncoder.encode(deeplink, "UTF-8")
-                                navController.navigate("${Screen.Main.route}?deeplink=$encodedDeeplink") {
-                                    popUpTo(Screen.Main.route) { inclusive = true }
+                    )
+                }
+                composable(
+                    route = Screen.Details.route,
+                    arguments = listOf(navArgument("deeplinkId") { type = NavType.IntType })
+                ) {
+                    val deeplinkWithCollections by historyViewModel.selectedDeeplink.collectAsState()
+                    val allCollections by historyViewModel.collections.collectAsState()
+
+                    val currentDeeplinkWithCollections = deeplinkWithCollections
+                    if (currentDeeplinkWithCollections != null) {
+                        DetailsScreen(
+                            deeplinkWithCollections = currentDeeplinkWithCollections,
+                            allCollections = allCollections,
+                            onNavigateUp = { navController.navigateUp() },
+                            onSaveAndLaunch = { updatedDeeplink, shouldLaunch ->
+                                historyViewModel.updateDeeplink(updatedDeeplink)
+                                if (shouldLaunch) {
+                                    launchDeeplink(updatedDeeplink)
                                 }
                             },
-                            onBack = { navController.popBackStack() }
+                            onDelete = {
+                                historyViewModel.removeDeeplink(currentDeeplinkWithCollections.deeplink)
+                                navController.navigateUp()
+                            },
+                            onToggleFavorite = { historyViewModel.toggleFavorite(currentDeeplinkWithCollections.deeplink) },
+                            onAddCollectionAndGetId = historyViewModel::addCollectionAndGetId,
+                            onAddDeeplinkToCollection = { dId, cId -> historyViewModel.addDeeplinkToCollection(dId, cId) },
+                            onRemoveDeeplinkFromCollection = { dId, cId -> historyViewModel.removeDeeplinkFromCollection(dId, cId) },
+                            snackbarHostState = snackbarHostState,
+                            onDataChanged = { historyViewModel.triggerRefresh() },
+                            onPreviewHandlers = { uri, config ->
+                                intentLauncher.previewHandlers(uri, config)
+                            },
+                            environments = environments,
+                            activeEnvironment = activeEnvironment,
+                            activeVariables = activeVariables,
+                            onSelectEnvironment = environmentsViewModel::selectEnvironment,
+                            onManageEnvironments = navigateToEnvironments,
+                            onDefineVariable = defineVariableInActiveEnv,
+                            onInspect = navigateToDiagnostics
                         )
                     }
+                }
+                composable(Screen.QrScanner.route) {
+                    QrCodeScannerScreen(
+                        onQrCodeScanned = { deeplink ->
+                            val encodedDeeplink = Uri.encode(deeplink)
+                            navController.navigate("${Screen.Main.route}?deeplink=$encodedDeeplink") {
+                                popUpTo(Screen.Main.route) { inclusive = true }
+                            }
+                        },
+                        onBack = { navController.popBackStack() }
+                    )
                 }
             }
         }
     }
+}

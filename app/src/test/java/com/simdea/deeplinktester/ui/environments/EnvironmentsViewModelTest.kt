@@ -2,7 +2,9 @@ package com.simdea.deeplinktester.ui.environments
 
 import com.simdea.deeplinktester.core.model.EnvironmentSpec
 import com.simdea.deeplinktester.core.model.EnvironmentVariableSpec
+import com.simdea.deeplinktester.core.model.IntentConfig
 import com.simdea.deeplinktester.core.model.IntentConfigSpec
+import com.simdea.deeplinktester.core.model.IntentExtra
 import com.simdea.deeplinktester.core.model.IntentExtraSpec
 import com.simdea.deeplinktester.data.EnvironmentDao
 import com.simdea.deeplinktester.data.EnvironmentEntity
@@ -200,6 +202,39 @@ class EnvironmentsViewModelTest {
         val exported = vm.exportEnvironments()
         assertEquals(2, exported.size)
         assertNotNull(exported.firstOrNull { it.name == "Production" })
+    }
+
+    @Test
+    fun `resolveForLaunch substitutes URI, targetPackage, targetComponent, mimeType, and extras and reports missing keys`() {
+        val variables = mapOf(
+            "host" to com.simdea.deeplinktester.core.template.EnvironmentVariableValue("staging.example.com"),
+            "pkg" to com.simdea.deeplinktester.core.template.EnvironmentVariableValue("com.example.staging"),
+            "token" to com.simdea.deeplinktester.core.template.EnvironmentVariableValue("secret-123", isSecret = true)
+        )
+        val config = IntentConfig(
+            targetPackage = "{{pkg}}",
+            targetComponent = "{{pkg}}/.DeepLinkActivity",
+            mimeType = "text/plain",
+            extras = listOf(IntentExtra(key = "auth", value = "{{token}}"))
+        )
+
+        val ok = EnvironmentsViewModel.resolveForLaunch(
+            uri = "https://{{host}}/cart",
+            intentConfig = config,
+            variables = variables
+        )
+        assertEquals("https://staging.example.com/cart", ok.uri)
+        assertEquals("com.example.staging", ok.intentConfig.targetPackage)
+        assertEquals("com.example.staging/.DeepLinkActivity", ok.intentConfig.targetComponent)
+        assertEquals("secret-123", ok.intentConfig.extras.single().value)
+        assertTrue(ok.missingKeys.isEmpty())
+
+        val missing = EnvironmentsViewModel.resolveForLaunch(
+            uri = "https://{{host}}/{{missing_path}}",
+            intentConfig = config,
+            variables = variables
+        )
+        assertEquals(setOf("missing_path"), missing.missingKeys)
     }
 
     private class FakeActiveEnvironmentPreferences : ActiveEnvironmentPreferences {

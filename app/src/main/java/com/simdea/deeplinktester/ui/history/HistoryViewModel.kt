@@ -6,16 +6,24 @@ import androidx.lifecycle.viewModelScope
 import com.simdea.deeplinktester.core.model.CollectionSpec
 import com.simdea.deeplinktester.core.model.DeepLinkBundleV2
 import com.simdea.deeplinktester.core.model.DeepLinkSpec
+import com.simdea.deeplinktester.core.model.ExtraType
+import com.simdea.deeplinktester.core.model.IntentConfig
+import com.simdea.deeplinktester.core.model.IntentConfigSpec
+import com.simdea.deeplinktester.core.model.IntentExtra
+import com.simdea.deeplinktester.core.model.IntentExtraSpec
+import com.simdea.deeplinktester.core.model.IntentFlag
 import com.simdea.deeplinktester.data.Collection
+import com.simdea.deeplinktester.data.CollectionWithDeeplinkCount
 import com.simdea.deeplinktester.data.Deeplink
 import com.simdea.deeplinktester.data.DeeplinkCollectionCrossRef
 import com.simdea.deeplinktester.data.DeeplinkDao
 import com.simdea.deeplinktester.data.DeeplinkWithCollections
+import com.simdea.deeplinktester.data.EnvironmentDao
 import com.simdea.deeplinktester.di.AppContainer
+import com.simdea.deeplinktester.ui.environments.EnvironmentsViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import com.simdea.deeplinktester.data.CollectionWithDeeplinkCount
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
@@ -26,10 +34,15 @@ import java.time.Instant
 data class ImportSummary(
     val addedDeeplinks: Int,
     val createdCollections: Int,
-    val linkedCollections: Int
+    val linkedCollections: Int,
+    val createdEnvironments: Int = 0,
+    val updatedEnvironments: Int = 0
 )
 
-class HistoryViewModel(private val deeplinkDao: DeeplinkDao) : ViewModel() {
+class HistoryViewModel(
+    private val deeplinkDao: DeeplinkDao,
+    private val environmentDao: EnvironmentDao? = null
+) : ViewModel() {
 
     private val _showOnlyFavorites = MutableStateFlow(false)
     val showOnlyFavorites: StateFlow<Boolean> = _showOnlyFavorites.asStateFlow()
@@ -223,9 +236,19 @@ class HistoryViewModel(private val deeplinkDao: DeeplinkDao) : ViewModel() {
         }
     }
 
-    suspend fun buildExportBundle(): DeepLinkBundleV2 {
+    suspend fun buildExportBundle(
+        selectedCollectionIds: Set<Int>? = null,
+        includeEnvironments: Boolean = true
+    ): DeepLinkBundleV2 {
         val allHistory = deeplinkDao.getAll().first()
         val allCollections = deeplinkDao.getAllCollections().first()
+
+        val targetCollections = if (selectedCollectionIds == null) {
+            allCollections
+        } else {
+            allCollections.filter { it.collectionId in selectedCollectionIds }
+        }
+        val targetCollectionIdSet = targetCollections.map { it.collectionId }.toSet()
 
         val itemsByCollectionId = mutableMapOf<Int, MutableList<DeepLinkSpec>>()
         val uncategorized = mutableListOf<DeepLinkSpec>()
@@ -235,29 +258,43 @@ class HistoryViewModel(private val deeplinkDao: DeeplinkDao) : ViewModel() {
                 title = entry.deeplink.title,
                 uri = entry.deeplink.deeplink,
                 timestamp = entry.deeplink.timestamp,
-                isFavorite = entry.deeplink.isFavorite
+                isFavorite = entry.deeplink.isFavorite,
+                intentConfig = IntentConfig.fromJsonOrNull(entry.deeplink.intentConfigJson)
+                    ?.takeIf { !it.isDefault() }
+                    ?.toSpec()
             )
             if (entry.collections.isEmpty()) {
-                uncategorized.add(spec)
+                if (selectedCollectionIds == null) {
+                    uncategorized.add(spec)
+                }
             } else {
                 for (collection in entry.collections) {
-                    itemsByCollectionId
-                        .getOrPut(collection.collectionId) { mutableListOf() }
-                        .add(spec)
+                    if (collection.collectionId in targetCollectionIdSet) {
+                        itemsByCollectionId
+                            .getOrPut(collection.collectionId) { mutableListOf() }
+                            .add(spec)
+                    }
                 }
             }
         }
 
-        val collectionSpecs = allCollections.map { collection ->
+        val collectionSpecs = targetCollections.map { collection ->
             CollectionSpec(
                 name = collection.name,
                 items = itemsByCollectionId[collection.collectionId].orEmpty()
             )
         }
 
+        val environments = if (includeEnvironments && environmentDao != null) {
+            EnvironmentsViewModel.exportEnvironmentsFromDao(environmentDao)
+        } else {
+            emptyList()
+        }
+
         return DeepLinkBundleV2(
             schemaVersion = DeepLinkBundleV2.CURRENT_SCHEMA_VERSION,
             exportedAt = Instant.now().toString(),
+            environments = environments,
             collections = collectionSpecs,
             deeplinks = uncategorized
         )
@@ -288,12 +325,17 @@ class HistoryViewModel(private val deeplinkDao: DeeplinkDao) : ViewModel() {
 
             val timestamp = if (spec.timestamp > 0L) spec.timestamp else System.currentTimeMillis()
             val title = spec.title.ifBlank { spec.uri }
+            val intentConfigJson = spec.intentConfig
+                ?.toIntentConfig()
+                ?.takeIf { !it.isDefault() }
+                ?.toJson()
             deeplinkDao.insert(
                 Deeplink(
                     title = title,
                     deeplink = spec.uri,
                     timestamp = timestamp,
-                    isFavorite = spec.isFavorite
+                    isFavorite = spec.isFavorite,
+                    intentConfigJson = intentConfigJson
                 )
             )
             val insertedId = deeplinkDao.getAll().first()
@@ -342,18 +384,54 @@ class HistoryViewModel(private val deeplinkDao: DeeplinkDao) : ViewModel() {
             ensureDeeplinkId(spec)
         }
 
+        val envSummary = if (environmentDao != null && bundle.environments.isNotEmpty()) {
+            EnvironmentsViewModel.importEnvironmentsIntoDao(environmentDao, bundle.environments)
+        } else {
+            null
+        }
+
         return ImportSummary(
             addedDeeplinks = addedDeeplinks,
             createdCollections = createdCollections,
-            linkedCollections = linkedCollections
+            linkedCollections = linkedCollections,
+            createdEnvironments = envSummary?.createdEnvironments ?: 0,
+            updatedEnvironments = envSummary?.updatedEnvironments ?: 0
         )
     }
+
+    private fun IntentConfig.toSpec(): IntentConfigSpec = IntentConfigSpec(
+        action = action,
+        targetPackage = targetPackage,
+        category = categories.firstOrNull(),
+        flags = flags.map { it.name },
+        extras = extras.map { extra ->
+            IntentExtraSpec(
+                key = extra.key,
+                type = extra.type.name.lowercase(),
+                value = extra.value
+            )
+        }
+    )
+
+    private fun IntentConfigSpec.toIntentConfig(): IntentConfig = IntentConfig(
+        action = action?.takeIf { it.isNotBlank() } ?: IntentConfig.DEFAULT_ACTION,
+        categories = category?.takeIf { it.isNotBlank() }?.let { listOf(it) } ?: emptyList(),
+        flags = flags.mapNotNull { IntentFlag.fromNameOrNull(it) }
+            .ifEmpty { listOf(IntentFlag.FLAG_ACTIVITY_NEW_TASK) },
+        targetPackage = targetPackage,
+        extras = extras.map { extra ->
+            val type = ExtraType.entries.firstOrNull {
+                it.name.equals(extra.type.trim(), ignoreCase = true)
+            } ?: ExtraType.STRING
+            IntentExtra(key = extra.key, type = type, value = extra.value)
+        }
+    )
 
     class HistoryViewModelFactory(private val appContainer: AppContainer) : ViewModelProvider.Factory {
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
             if (modelClass.isAssignableFrom(HistoryViewModel::class.java)) {
                 @Suppress("UNCHECKED_CAST")
-                return HistoryViewModel(appContainer.deeplinkDao) as T
+                return HistoryViewModel(appContainer.deeplinkDao, appContainer.environmentDao) as T
             }
             throw IllegalArgumentException("Unknown ViewModel class")
         }

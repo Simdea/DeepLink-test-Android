@@ -7,13 +7,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.simdea.deeplinktester.data.Deeplink
 import com.simdea.deeplinktester.data.DeeplinkWithCollections
+import com.simdea.deeplinktester.data.EnvironmentWithVariables
+import com.simdea.deeplinktester.ui.composables.EnvironmentSelectorChip
 import com.simdea.deeplinktester.ui.history.HistoryItem
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -25,16 +28,35 @@ fun CollectionDetailsScreen(
     onItemClick: (Int) -> Unit,
     onRetry: (Deeplink) -> Unit,
     onRemove: (Deeplink) -> Unit,
-    onToggleFavorite: (Deeplink) -> Unit
+    onToggleFavorite: (Deeplink) -> Unit,
+    environments: List<EnvironmentWithVariables> = emptyList(),
+    activeEnvironment: EnvironmentWithVariables? = null,
+    onSelectEnvironment: (Int?) -> Unit = {},
+    onManageEnvironments: () -> Unit = {},
+    onInspect: ((Deeplink) -> Unit)? = null
 ) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(collectionName) },
+                title = {
+                    Text(
+                        text = collectionName,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
                 navigationIcon = {
                     IconButton(onClick = onNavigateUp) {
-                        Icon(Icons.Default.ArrowBack, contentDescription = "Back")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
+                },
+                actions = {
+                    EnvironmentSelectorChip(
+                        environments = environments,
+                        activeEnvironment = activeEnvironment,
+                        onSelectEnvironment = onSelectEnvironment,
+                        onManageEnvironments = onManageEnvironments
+                    )
                 }
             )
         }
@@ -55,7 +77,10 @@ fun CollectionDetailsScreen(
                     onClick = { onItemClick(item.deeplink.id) },
                     onRetry = { onRetry(item.deeplink) },
                     onRemove = { onRemove(item.deeplink) },
-                    onToggleFavorite = { onToggleFavorite(item.deeplink) }
+                    onToggleFavorite = { onToggleFavorite(item.deeplink) },
+                    onInspect = onInspect?.let { inspectFn ->
+                        { inspectFn(item.deeplink) }
+                    }
                 )
             }
         }

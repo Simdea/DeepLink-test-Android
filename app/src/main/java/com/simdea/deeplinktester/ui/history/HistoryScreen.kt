@@ -15,10 +15,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.simdea.deeplinktester.data.Collection
 import com.simdea.deeplinktester.data.Deeplink
 import com.simdea.deeplinktester.data.DeeplinkWithCollections
+import com.simdea.deeplinktester.data.EnvironmentWithVariables
+import com.simdea.deeplinktester.ui.composables.EnvironmentSelectorChip
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -38,13 +41,32 @@ fun HistoryScreen(
     onAddCollection: (String) -> Unit,
     onAddDeeplinkToCollection: (Int, Int) -> Unit,
     onRemoveDeeplinkFromCollection: (Int, Int) -> Unit,
-    snackbarHostState: SnackbarHostState
+    snackbarHostState: SnackbarHostState,
+    environments: List<EnvironmentWithVariables> = emptyList(),
+    activeEnvironment: EnvironmentWithVariables? = null,
+    onSelectEnvironment: (Int?) -> Unit = {},
+    onManageEnvironments: () -> Unit = {},
+    onInspect: ((Deeplink) -> Unit)? = null
 ) {
     val scope = rememberCoroutineScope()
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("History & Favorites") }
+                title = {
+                    Text(
+                        text = "History & Favorites",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                actions = {
+                    EnvironmentSelectorChip(
+                        environments = environments,
+                        activeEnvironment = activeEnvironment,
+                        onSelectEnvironment = onSelectEnvironment,
+                        onManageEnvironments = onManageEnvironments
+                    )
+                }
             )
         }
     ) { paddingValues ->
@@ -128,6 +150,9 @@ fun HistoryScreen(
                                         if (item.deeplink.isFavorite) "Removed from favorites" else "Added to favorites"
                                     )
                                 }
+                            },
+                            onInspect = onInspect?.let { inspectFn ->
+                                { inspectFn(item.deeplink) }
                             }
                         )
                     }

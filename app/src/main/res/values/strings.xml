@@ -18,4 +18,6 @@
     <string name="invalid_uri_error">Invalid URI format</string>
     <string name="settings_screen_title">Settings</string>
     <string name="onboarding_screen_title">Onboarding</string>
+    <string name="environments_screen_title">Environments</string>
+    <string name="diagnostics_screen_title">Link Diagnostics</string>
 </resources>

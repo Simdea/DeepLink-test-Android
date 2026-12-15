@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.simdea.deeplinktester.core.model.EnvironmentSpec
 import com.simdea.deeplinktester.core.model.EnvironmentVariableSpec
+import com.simdea.deeplinktester.core.model.IntentConfig
 import com.simdea.deeplinktester.core.model.IntentConfigSpec
 import com.simdea.deeplinktester.core.template.EnvironmentVariableValue
 import com.simdea.deeplinktester.core.template.ResolvedDeeplink
@@ -28,6 +29,12 @@ data class EnvironmentImportSummary(
     val updatedEnvironments: Int,
     val addedVariables: Int,
     val updatedVariables: Int
+)
+
+data class ResolvedLaunchPayload(
+    val uri: String,
+    val intentConfig: IntentConfig,
+    val missingKeys: Set<String>
 )
 
 class EnvironmentsViewModel(
@@ -237,105 +244,152 @@ class EnvironmentsViewModel(
         )
     }
 
+    fun resolveForLaunch(uri: String, intentConfig: IntentConfig): ResolvedLaunchPayload {
+        return resolveForLaunch(uri, intentConfig, activeVariablesMap.value)
+    }
+
     suspend fun exportEnvironments(): List<EnvironmentSpec> {
-        return environmentDao.getAllWithVariables().first().map { envWithVars ->
-            EnvironmentSpec(
-                name = envWithVars.environment.name,
-                variables = envWithVars.variables.map { variable ->
-                    EnvironmentVariableSpec(
-                        key = variable.key,
-                        value = variable.value,
-                        isSecret = variable.isSecret
-                    )
-                }
-            )
-        }
+        return exportEnvironmentsFromDao(environmentDao)
     }
 
     suspend fun importEnvironments(specs: List<EnvironmentSpec>): EnvironmentImportSummary {
-        var createdEnvironments = 0
-        var updatedEnvironments = 0
-        var addedVariables = 0
-        var updatedVariables = 0
-
-        val existingAll = environmentDao.getAllWithVariables().first()
-        val byName = existingAll.associateBy { it.environment.name.trim() }.toMutableMap()
-
-        for (spec in specs) {
-            val envName = spec.name.trim()
-            if (envName.isEmpty()) continue
-
-            val existing = byName[envName]
-            if (existing == null) {
-                val envId = environmentDao.insertEnvironment(
-                    EnvironmentEntity(name = envName)
-                ).toInt()
-                val validVars = spec.variables
-                    .mapNotNull { variable ->
-                        val k = variable.key.trim()
-                        if (k.isEmpty()) null
-                        else EnvironmentVariableEntity(
-                            environmentId = envId,
-                            key = k,
-                            value = variable.value,
-                            isSecret = variable.isSecret
-                        )
-                    }
-                    .distinctBy { it.key }
-                if (validVars.isNotEmpty()) {
-                    environmentDao.insertVariables(validVars)
-                    addedVariables += validVars.size
-                }
-                createdEnvironments++
-                byName[envName] = EnvironmentWithVariables(
-                    environment = EnvironmentEntity(id = envId, name = envName),
-                    variables = validVars
-                )
-            } else {
-                val existingVarsByKey = existing.variables.associateBy { it.key.trim() }.toMutableMap()
-                var touched = false
-                for (variable in spec.variables) {
-                    val key = variable.key.trim()
-                    if (key.isEmpty()) continue
-                    val prev = existingVarsByKey[key]
-                    if (prev == null) {
-                        val inserted = EnvironmentVariableEntity(
-                            environmentId = existing.environment.id,
-                            key = key,
-                            value = variable.value,
-                            isSecret = variable.isSecret
-                        )
-                        val newVarId = environmentDao.insertVariable(inserted).toInt()
-                        existingVarsByKey[key] = inserted.copy(id = newVarId)
-                        addedVariables++
-                        touched = true
-                    } else if (variable.value.isNotEmpty() && prev.value != variable.value) {
-                        // Preserve local non-empty secrets when an imported bundle stripped them to ""
-                        val updated = prev.copy(
-                            value = variable.value,
-                            isSecret = prev.isSecret || variable.isSecret
-                        )
-                        environmentDao.updateVariable(updated)
-                        existingVarsByKey[key] = updated
-                        updatedVariables++
-                        touched = true
-                    }
-                }
-                if (touched) {
-                    updatedEnvironments++
-                }
-            }
-        }
-
-        return EnvironmentImportSummary(
-            createdEnvironments = createdEnvironments,
-            updatedEnvironments = updatedEnvironments,
-            addedVariables = addedVariables,
-            updatedVariables = updatedVariables
-        )
+        return importEnvironmentsIntoDao(environmentDao, specs)
     }
 
     companion object {
+        internal suspend fun exportEnvironmentsFromDao(
+            environmentDao: EnvironmentDao
+        ): List<EnvironmentSpec> {
+            return environmentDao.getAllWithVariables().first().map { envWithVars ->
+                EnvironmentSpec(
+                    name = envWithVars.environment.name,
+                    variables = envWithVars.variables.map { variable ->
+                        EnvironmentVariableSpec(
+                            key = variable.key,
+                            value = variable.value,
+                            isSecret = variable.isSecret
+                        )
+                    }
+                )
+            }
+        }
+
+        internal suspend fun importEnvironmentsIntoDao(
+            environmentDao: EnvironmentDao,
+            specs: List<EnvironmentSpec>
+        ): EnvironmentImportSummary {
+            var createdEnvironments = 0
+            var updatedEnvironments = 0
+            var addedVariables = 0
+            var updatedVariables = 0
+
+            val existingAll = environmentDao.getAllWithVariables().first()
+            val byName = existingAll.associateBy { it.environment.name.trim() }.toMutableMap()
+
+            for (spec in specs) {
+                val envName = spec.name.trim()
+                if (envName.isEmpty()) continue
+
+                val existing = byName[envName]
+                if (existing == null) {
+                    val envId = environmentDao.insertEnvironment(
+                        EnvironmentEntity(name = envName)
+                    ).toInt()
+                    val validVars = spec.variables
+                        .mapNotNull { variable ->
+                            val k = variable.key.trim()
+                            if (k.isEmpty()) null
+                            else EnvironmentVariableEntity(
+                                environmentId = envId,
+                                key = k,
+                                value = variable.value,
+                                isSecret = variable.isSecret
+                            )
+                        }
+                        .distinctBy { it.key }
+                    if (validVars.isNotEmpty()) {
+                        environmentDao.insertVariables(validVars)
+                        addedVariables += validVars.size
+                    }
+                    createdEnvironments++
+                    byName[envName] = EnvironmentWithVariables(
+                        environment = EnvironmentEntity(id = envId, name = envName),
+                        variables = validVars
+                    )
+                } else {
+                    val existingVarsByKey = existing.variables.associateBy { it.key.trim() }.toMutableMap()
+                    var touched = false
+                    for (variable in spec.variables) {
+                        val key = variable.key.trim()
+                        if (key.isEmpty()) continue
+                        val prev = existingVarsByKey[key]
+                        if (prev == null) {
+                            val inserted = EnvironmentVariableEntity(
+                                environmentId = existing.environment.id,
+                                key = key,
+                                value = variable.value,
+                                isSecret = variable.isSecret
+                            )
+                            val newVarId = environmentDao.insertVariable(inserted).toInt()
+                            existingVarsByKey[key] = inserted.copy(id = newVarId)
+                            addedVariables++
+                            touched = true
+                        } else if (variable.value.isNotEmpty() && prev.value != variable.value) {
+                            // Preserve local non-empty secrets when an imported bundle stripped them to ""
+                            val updated = prev.copy(
+                                value = variable.value,
+                                isSecret = prev.isSecret || variable.isSecret
+                            )
+                            environmentDao.updateVariable(updated)
+                            existingVarsByKey[key] = updated
+                            updatedVariables++
+                            touched = true
+                        }
+                    }
+                    if (touched) {
+                        updatedEnvironments++
+                    }
+                }
+            }
+
+            return EnvironmentImportSummary(
+                createdEnvironments = createdEnvironments,
+                updatedEnvironments = updatedEnvironments,
+                addedVariables = addedVariables,
+                updatedVariables = updatedVariables
+            )
+        }
+
+        fun resolveForLaunch(
+            uri: String,
+            intentConfig: IntentConfig,
+            variables: Map<String, EnvironmentVariableValue>
+        ): ResolvedLaunchPayload {
+            val missing = linkedSetOf<String>()
+            fun resolveField(value: String): String {
+                val res = TemplateResolver.resolve(value, variables, maskSecrets = false)
+                missing.addAll(res.missingKeys)
+                return res.resolved
+            }
+
+            val resolvedUri = resolveField(uri)
+            val resolvedConfig = intentConfig.copy(
+                action = resolveField(intentConfig.action),
+                categories = intentConfig.categories.map { resolveField(it) },
+                targetPackage = intentConfig.targetPackage?.let { resolveField(it) },
+                targetComponent = intentConfig.targetComponent?.let { resolveField(it) },
+                mimeType = intentConfig.mimeType?.let { resolveField(it) },
+                extras = intentConfig.extras.map { extra ->
+                    extra.copy(value = resolveField(extra.value))
+                }
+            )
+            return ResolvedLaunchPayload(
+                uri = resolvedUri,
+                intentConfig = resolvedConfig,
+                missingKeys = missing
+            )
+        }
+
         fun provideFactory(
             environmentDao: EnvironmentDao,
             preferences: ActiveEnvironmentPreferences
