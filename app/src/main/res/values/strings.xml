@@ -20,4 +20,5 @@
     <string name="onboarding_screen_title">Onboarding</string>
     <string name="environments_screen_title">Environments</string>
     <string name="diagnostics_screen_title">Link Diagnostics</string>
+    <string name="upgrade_screen_title">Plans &amp; Upgrade</string>
 </resources>

@@ -12,20 +12,20 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 interface EnvironmentDao {
     @Transaction
-    @Query("SELECT * FROM environments ORDER BY createdAt ASC, id ASC")
+    @Query("SELECT * FROM environments WHERE deletedAt IS NULL ORDER BY createdAt ASC, id ASC")
     fun getAllWithVariables(): Flow<List<EnvironmentWithVariables>>
 
     @Transaction
-    @Query("SELECT * FROM environments WHERE id = :environmentId")
+    @Query("SELECT * FROM environments WHERE id = :environmentId AND deletedAt IS NULL")
     fun getWithVariables(environmentId: Int): Flow<EnvironmentWithVariables?>
 
-    @Query("SELECT * FROM environments ORDER BY createdAt ASC, id ASC")
+    @Query("SELECT * FROM environments WHERE deletedAt IS NULL ORDER BY createdAt ASC, id ASC")
     fun getAllEnvironments(): Flow<List<EnvironmentEntity>>
 
-    @Query("SELECT * FROM environments WHERE id = :environmentId")
+    @Query("SELECT * FROM environments WHERE id = :environmentId AND deletedAt IS NULL")
     suspend fun getEnvironmentById(environmentId: Int): EnvironmentEntity?
 
-    @Query("SELECT * FROM environments WHERE name = :name LIMIT 1")
+    @Query("SELECT * FROM environments WHERE name = :name AND deletedAt IS NULL LIMIT 1")
     suspend fun getEnvironmentByName(name: String): EnvironmentEntity?
 
     @Query("SELECT * FROM environment_variables WHERE environmentId = :environmentId ORDER BY id ASC")

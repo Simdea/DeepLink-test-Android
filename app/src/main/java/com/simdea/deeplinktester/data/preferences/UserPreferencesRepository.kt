@@ -28,6 +28,8 @@ class UserPreferencesRepository(private val context: Context) : ActiveEnvironmen
         val THEME_OPTION = stringPreferencesKey("theme_option")
         val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
         val ACTIVE_ENVIRONMENT_ID = intPreferencesKey("active_environment_id")
+        val CLOUD_SYNC_ENABLED = booleanPreferencesKey("cloud_sync_enabled")
+        val SYNC_ENVIRONMENT_SECRETS = booleanPreferencesKey("sync_environment_secrets")
     }
 
     val themeOptionFlow: Flow<ThemeOption> = context.dataStore.data
@@ -47,6 +49,16 @@ class UserPreferencesRepository(private val context: Context) : ActiveEnvironmen
             preferences[PreferencesKeys.ACTIVE_ENVIRONMENT_ID]
         }
 
+    val cloudSyncEnabledFlow: Flow<Boolean> = context.dataStore.data
+        .map { preferences ->
+            preferences[PreferencesKeys.CLOUD_SYNC_ENABLED] ?: false
+        }
+
+    val syncEnvironmentSecretsFlow: Flow<Boolean> = context.dataStore.data
+        .map { preferences ->
+            preferences[PreferencesKeys.SYNC_ENVIRONMENT_SECRETS] ?: false
+        }
+
     suspend fun updateThemeOption(themeOption: ThemeOption) {
         context.dataStore.edit { preferences ->
             preferences[PreferencesKeys.THEME_OPTION] = themeOption.name
@@ -56,6 +68,18 @@ class UserPreferencesRepository(private val context: Context) : ActiveEnvironmen
     suspend fun setOnboardingCompleted(completed: Boolean) {
         context.dataStore.edit { preferences ->
             preferences[PreferencesKeys.ONBOARDING_COMPLETED] = completed
+        }
+    }
+
+    suspend fun setCloudSyncEnabled(enabled: Boolean) {
+        context.dataStore.edit { preferences ->
+            preferences[PreferencesKeys.CLOUD_SYNC_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setSyncEnvironmentSecrets(includeSecrets: Boolean) {
+        context.dataStore.edit { preferences ->
+            preferences[PreferencesKeys.SYNC_ENVIRONMENT_SECRETS] = includeSecrets
         }
     }
 

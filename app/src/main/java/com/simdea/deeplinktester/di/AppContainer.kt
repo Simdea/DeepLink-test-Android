@@ -2,6 +2,8 @@ package com.simdea.deeplinktester.di
 
 import android.content.Context
 import androidx.lifecycle.ViewModelProvider
+import com.simdea.deeplinktester.billing.BillingManager
+import com.simdea.deeplinktester.billing.EntitlementRepository
 import com.simdea.deeplinktester.core.diagnostics.AasaValidator
 import com.simdea.deeplinktester.core.diagnostics.AssetLinksValidator
 import com.simdea.deeplinktester.core.diagnostics.AttributionDecoder
@@ -11,9 +13,12 @@ import com.simdea.deeplinktester.core.serialization.CollectionBundleCodec
 import com.simdea.deeplinktester.data.AppDatabase
 import com.simdea.deeplinktester.data.DeeplinkDao
 import com.simdea.deeplinktester.data.EnvironmentDao
+import com.simdea.deeplinktester.data.SyncDao
 import com.simdea.deeplinktester.data.preferences.UserPreferencesRepository
+import com.simdea.deeplinktester.monitors.LinkMonitorRepository
 import com.simdea.deeplinktester.network.KtorHttpInspectorClient
 import com.simdea.deeplinktester.platform.IntentLauncher
+import com.simdea.deeplinktester.sync.AuthRepository
 import com.simdea.deeplinktester.ui.diagnostics.DiagnosticsViewModel
 import com.simdea.deeplinktester.ui.environments.EnvironmentsViewModel
 
@@ -21,6 +26,7 @@ interface AppContainer {
     val database: AppDatabase
     val deeplinkDao: DeeplinkDao
     val environmentDao: EnvironmentDao
+    val syncDao: SyncDao
     val userPreferencesRepository: UserPreferencesRepository
     val collectionBundleCodec: CollectionBundleCodec
     val intentLauncher: IntentLauncher
@@ -29,6 +35,10 @@ interface AppContainer {
     val attributionDecoder: AttributionDecoder
     val assetLinksValidator: AssetLinksValidator
     val aasaValidator: AasaValidator
+    val authRepository: AuthRepository
+    val billingManager: BillingManager
+    val entitlementRepository: EntitlementRepository
+    val linkMonitorRepository: LinkMonitorRepository
 
     fun environmentsViewModelFactory(): ViewModelProvider.Factory
     fun diagnosticsViewModelFactory(initialUrl: String? = null): ViewModelProvider.Factory
@@ -47,6 +57,10 @@ class DefaultAppContainer(context: Context) : AppContainer {
 
     override val environmentDao: EnvironmentDao by lazy {
         database.environmentDao()
+    }
+
+    override val syncDao: SyncDao by lazy {
+        database.syncDao()
     }
 
     override val userPreferencesRepository: UserPreferencesRepository by lazy {
@@ -78,6 +92,26 @@ class DefaultAppContainer(context: Context) : AppContainer {
 
     override val aasaValidator: AasaValidator by lazy {
         AasaValidator(httpInspectorClient)
+    }
+
+    override val authRepository: AuthRepository by lazy {
+        AuthRepository(appContext)
+    }
+
+    override val billingManager: BillingManager by lazy {
+        BillingManager(appContext)
+    }
+
+    override val entitlementRepository: EntitlementRepository by lazy {
+        EntitlementRepository(
+            context = appContext,
+            billingManager = billingManager,
+            authSessionProvider = authRepository
+        )
+    }
+
+    override val linkMonitorRepository: LinkMonitorRepository by lazy {
+        LinkMonitorRepository(authRepository)
     }
 
     override fun environmentsViewModelFactory(): ViewModelProvider.Factory =

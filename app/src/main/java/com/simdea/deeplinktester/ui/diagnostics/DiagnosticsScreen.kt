@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Error
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AssistChip
@@ -79,7 +80,8 @@ fun DiagnosticsScreen(
     viewModel: DiagnosticsViewModel,
     onNavigateUp: () -> Unit = {},
     onOpenInTester: (String) -> Unit = {},
-    onExplainWithAi: (diagnosticSummary: String) -> Unit = {}
+    onExplainWithAi: (diagnosticSummary: String) -> Unit = {},
+    onMonitorDaily: ((domain: String, testUrl: String, expectedPackage: String?, expectedSha256: String?) -> Unit)? = null
 ) {
     val uiState by viewModel.uiState.collectAsState()
 
@@ -163,7 +165,8 @@ fun DiagnosticsScreen(
                     onValidateClick = viewModel::validateDomainOnly,
                     onToggleRawAssetLinks = viewModel::toggleRawAssetLinksJson,
                     onToggleRawAasa = viewModel::toggleRawAasaJson,
-                    onExplainWithAi = onExplainWithAi
+                    onExplainWithAi = onExplainWithAi,
+                    onMonitorDaily = onMonitorDaily
                 )
             }
         }
@@ -671,7 +674,8 @@ private fun AppLinksAasaTabContent(
     onValidateClick: () -> Unit,
     onToggleRawAssetLinks: () -> Unit,
     onToggleRawAasa: () -> Unit,
-    onExplainWithAi: (String) -> Unit
+    onExplainWithAi: (String) -> Unit,
+    onMonitorDaily: ((domain: String, testUrl: String, expectedPackage: String?, expectedSha256: String?) -> Unit)? = null
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -721,6 +725,30 @@ private fun AppLinksAasaTabContent(
                         Text(
                             if (uiState.isValidatingDomain) "Validating..." else "Re-validate AssetLinks & AASA"
                         )
+                    }
+                    if (onMonitorDaily != null) {
+                        OutlinedButton(
+                            onClick = {
+                                val raw = uiState.urlInput.trim()
+                                val testUrl = if (raw.contains("://")) raw else "https://$raw"
+                                onMonitorDaily(
+                                    raw,
+                                    testUrl,
+                                    uiState.expectedPackageName.takeIf { it.isNotBlank() },
+                                    uiState.expectedSha256.takeIf { it.isNotBlank() }
+                                )
+                            },
+                            enabled = uiState.urlInput.isNotBlank(),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.NotificationsActive,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Monitor Daily (Pro)")
+                        }
                     }
                 }
             }

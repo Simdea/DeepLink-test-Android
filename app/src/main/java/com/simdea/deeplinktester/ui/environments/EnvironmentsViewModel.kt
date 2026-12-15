@@ -7,6 +7,7 @@ import com.simdea.deeplinktester.core.model.EnvironmentSpec
 import com.simdea.deeplinktester.core.model.EnvironmentVariableSpec
 import com.simdea.deeplinktester.core.model.IntentConfig
 import com.simdea.deeplinktester.core.model.IntentConfigSpec
+import com.simdea.deeplinktester.core.sync.SyncState
 import com.simdea.deeplinktester.core.template.EnvironmentVariableValue
 import com.simdea.deeplinktester.core.template.ResolvedDeeplink
 import com.simdea.deeplinktester.core.template.ResolvedTemplate
@@ -120,7 +121,13 @@ class EnvironmentsViewModel(
         val trimmed = newName.trim()
         if (trimmed.isEmpty()) return
         viewModelScope.launch {
-            environmentDao.updateEnvironment(environment.copy(name = trimmed))
+            environmentDao.updateEnvironment(
+                environment.copy(
+                    name = trimmed,
+                    updatedAt = System.currentTimeMillis(),
+                    syncState = SyncState.PENDING_UPLOAD
+                )
+            )
         }
     }
 
@@ -158,7 +165,18 @@ class EnvironmentsViewModel(
             if (activeEnvironmentId.value == environment.id) {
                 preferences.setActiveEnvironmentId(null)
             }
-            environmentDao.deleteEnvironment(environment)
+            if (environment.remoteId != null) {
+                val now = System.currentTimeMillis()
+                environmentDao.updateEnvironment(
+                    environment.copy(
+                        deletedAt = now,
+                        updatedAt = now,
+                        syncState = SyncState.PENDING_DELETE
+                    )
+                )
+            } else {
+                environmentDao.deleteEnvironment(environment)
+            }
         }
     }
 
@@ -201,19 +219,32 @@ class EnvironmentsViewModel(
                     )
                 }
             }
+            touchEnvironmentSync(environmentId)
         }
     }
 
     fun deleteVariable(variable: EnvironmentVariableEntity) {
         viewModelScope.launch {
             environmentDao.deleteVariable(variable)
+            touchEnvironmentSync(variable.environmentId)
         }
     }
 
     fun toggleVariableSecret(variable: EnvironmentVariableEntity) {
         viewModelScope.launch {
             environmentDao.updateVariable(variable.copy(isSecret = !variable.isSecret))
+            touchEnvironmentSync(variable.environmentId)
         }
+    }
+
+    private suspend fun touchEnvironmentSync(environmentId: Int) {
+        val env = environmentDao.getEnvironmentById(environmentId) ?: return
+        environmentDao.updateEnvironment(
+            env.copy(
+                updatedAt = System.currentTimeMillis(),
+                syncState = SyncState.PENDING_UPLOAD
+            )
+        )
     }
 
     fun resolveTemplate(template: String, maskSecrets: Boolean = false): ResolvedTemplate {
