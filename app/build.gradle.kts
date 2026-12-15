@@ -93,6 +93,7 @@ android {
 
 dependencies {
     implementation(project(":core"))
+    implementation(libs.ktor.client.okhttp)
     implementation(libs.play.services.ads)
     implementation(libs.androidx.camera.core)
     implementation(libs.androidx.camera.camera2)
