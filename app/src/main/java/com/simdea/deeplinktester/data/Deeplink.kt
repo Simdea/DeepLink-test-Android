@@ -10,5 +10,6 @@ data class Deeplink(
     val title: String = "",
     val deeplink: String,
     val timestamp: Long = System.currentTimeMillis(),
-    val isFavorite: Boolean = false
+    val isFavorite: Boolean = false,
+    val intentConfigJson: String? = null
 )

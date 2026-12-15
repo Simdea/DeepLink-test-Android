@@ -5,12 +5,14 @@ import com.simdea.deeplinktester.core.serialization.CollectionBundleCodec
 import com.simdea.deeplinktester.data.AppDatabase
 import com.simdea.deeplinktester.data.DeeplinkDao
 import com.simdea.deeplinktester.data.preferences.UserPreferencesRepository
+import com.simdea.deeplinktester.platform.IntentLauncher
 
 interface AppContainer {
     val database: AppDatabase
     val deeplinkDao: DeeplinkDao
     val userPreferencesRepository: UserPreferencesRepository
     val collectionBundleCodec: CollectionBundleCodec
+    val intentLauncher: IntentLauncher
 }
 
 class DefaultAppContainer(context: Context) : AppContainer {
@@ -30,5 +32,9 @@ class DefaultAppContainer(context: Context) : AppContainer {
 
     override val collectionBundleCodec: CollectionBundleCodec by lazy {
         CollectionBundleCodec()
+    }
+
+    override val intentLauncher: IntentLauncher by lazy {
+        IntentLauncher(appContext)
     }
 }

@@ -1,9 +1,6 @@
 package com.simdea.deeplinktester
 
-import android.content.ActivityNotFoundException
-import android.content.Intent
 import android.graphics.Color
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -40,7 +37,9 @@ import androidx.navigation.navArgument
 import com.google.android.gms.ads.MobileAds
 import com.simdea.deeplinktester.ui.ads.BannerAd
 import com.simdea.deeplinktester.ui.history.HistoryScreen
+import com.simdea.deeplinktester.data.Deeplink
 import com.simdea.deeplinktester.data.preferences.ThemeOption
+import com.simdea.deeplinktester.platform.LaunchResult
 import com.simdea.deeplinktester.ui.history.HistoryViewModel
 import com.simdea.deeplinktester.ui.scanner.QrCodeScannerScreen
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -142,6 +141,35 @@ fun AppNavigation() {
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val bundleCodec = appContainer.collectionBundleCodec
+    val intentLauncher = appContainer.intentLauncher
+
+    val launchDeeplink: (Deeplink) -> Unit = { deeplink ->
+        val result = intentLauncher.launch(deeplink)
+        val (message, duration) = when (result) {
+            is LaunchResult.Success -> {
+                val target = result.resolvedActivity ?: result.resolvedPackage
+                val text = if (target != null) "Launched → $target" else "Intent launched"
+                text to SnackbarDuration.Short
+            }
+            is LaunchResult.NoMatchingHandler -> {
+                val text = if (result.uri.isNotBlank()) {
+                    "No app found to handle ${result.uri}"
+                } else {
+                    context.getString(R.string.activity_not_found_error)
+                }
+                text to SnackbarDuration.Short
+            }
+            is LaunchResult.SecurityBlocked -> {
+                "SecurityException: ${result.message}" to SnackbarDuration.Long
+            }
+            is LaunchResult.InvalidInput -> {
+                "Invalid intent: ${result.reason}" to SnackbarDuration.Long
+            }
+        }
+        scope.launch {
+            snackbarHostState.showSnackbar(message = message, duration = duration)
+        }
+    }
 
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
@@ -272,22 +300,20 @@ fun AppNavigation() {
                             initialDeeplink = backStackEntry.arguments?.getString("deeplink"),
                             onLaunch = { deeplink ->
                                 historyViewModel.addDeeplink(deeplink)
-                                try {
-                                    val launchBrowser = Intent(Intent.ACTION_VIEW).apply {
-                                        data = Uri.parse(deeplink.deeplink)
-                                        flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                                    }
-                                    context.startActivity(launchBrowser)
-                                } catch (e: ActivityNotFoundException) {
-                                    scope.launch {
-                                        snackbarHostState.showSnackbar(
-                                            message = context.getString(R.string.activity_not_found_error),
-                                            duration = SnackbarDuration.Short
-                                        )
-                                    }
-                                }
+                                launchDeeplink(deeplink)
                             },
-                            onScanQrCode = { navController.navigate(Screen.QrScanner.route) }
+                            onScanQrCode = { navController.navigate(Screen.QrScanner.route) },
+                            onPreviewHandlers = { uri, config ->
+                                intentLauncher.previewHandlers(uri, config)
+                            },
+                            onShowMessage = { message ->
+                                scope.launch {
+                                    snackbarHostState.showSnackbar(
+                                        message = message,
+                                        duration = SnackbarDuration.Short
+                                    )
+                                }
+                            }
                         )
                     }
                     composable(Screen.Onboarding.route) {
@@ -323,20 +349,7 @@ fun AppNavigation() {
                             onSearchQueryChanged = { historyViewModel.onSearchQueryChanged(it) },
                             onCollectionSelected = { historyViewModel.onCollectionSelected(it) },
                             onRetry = { deeplink ->
-                                try {
-                                    val launchBrowser = Intent(Intent.ACTION_VIEW).apply {
-                                        data = Uri.parse(deeplink.deeplink)
-                                        flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                                    }
-                                    context.startActivity(launchBrowser)
-                                } catch (e: ActivityNotFoundException) {
-                                    scope.launch {
-                                        snackbarHostState.showSnackbar(
-                                            message = context.getString(R.string.activity_not_found_error),
-                                            duration = SnackbarDuration.Short
-                                        )
-                                    }
-                                }
+                                launchDeeplink(deeplink)
                             },
                             onRemove = { historyViewModel.removeDeeplink(it) },
                             onToggleFavorite = { historyViewModel.toggleFavorite(it) },
@@ -385,20 +398,7 @@ fun AppNavigation() {
                                     navController.navigate(Screen.Details.createRoute(deeplinkId))
                                 },
                                 onRetry = { deeplink ->
-                                    try {
-                                        val launchBrowser = Intent(Intent.ACTION_VIEW).apply {
-                                            data = Uri.parse(deeplink.deeplink)
-                                            flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                                        }
-                                        context.startActivity(launchBrowser)
-                                    } catch (e: ActivityNotFoundException) {
-                                        scope.launch {
-                                            snackbarHostState.showSnackbar(
-                                                message = context.getString(R.string.activity_not_found_error),
-                                                duration = SnackbarDuration.Short
-                                            )
-                                        }
-                                    }
+                                    launchDeeplink(deeplink)
                                 },
                                 onRemove = { historyViewModel.removeDeeplink(it) },
                                 onToggleFavorite = { historyViewModel.toggleFavorite(it) }
@@ -433,20 +433,7 @@ fun AppNavigation() {
                                 onSaveAndLaunch = { updatedDeeplink, shouldLaunch ->
                                     historyViewModel.updateDeeplink(updatedDeeplink)
                                     if (shouldLaunch) {
-                                        try {
-                                            val launchBrowser = Intent(Intent.ACTION_VIEW).apply {
-                                                data = Uri.parse(updatedDeeplink.deeplink)
-                                                flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                                            }
-                                            context.startActivity(launchBrowser)
-                                        } catch (e: ActivityNotFoundException) {
-                                            scope.launch {
-                                                snackbarHostState.showSnackbar(
-                                                    message = context.getString(R.string.activity_not_found_error),
-                                                    duration = SnackbarDuration.Short
-                                                )
-                                            }
-                                        }
+                                        launchDeeplink(updatedDeeplink)
                                     }
                                 },
                                 onDelete = {
@@ -458,7 +445,10 @@ fun AppNavigation() {
                                 onAddDeeplinkToCollection = { dId, cId -> historyViewModel.addDeeplinkToCollection(dId, cId) },
                                 onRemoveDeeplinkFromCollection = { dId, cId -> historyViewModel.removeDeeplinkFromCollection(dId, cId) },
                                 snackbarHostState = snackbarHostState,
-                                onDataChanged = { historyViewModel.triggerRefresh() }
+                                onDataChanged = { historyViewModel.triggerRefresh() },
+                                onPreviewHandlers = { uri, config ->
+                                    intentLauncher.previewHandlers(uri, config)
+                                }
                             )
                         }
                     }

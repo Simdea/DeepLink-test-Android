@@ -4,10 +4,12 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [Deeplink::class, Collection::class, DeeplinkCollectionCrossRef::class],
-    version = 3,
+    version = 4,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -15,6 +17,12 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun deeplinkDao(): DeeplinkDao
 
     companion object {
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE deeplink_history ADD COLUMN intentConfigJson TEXT")
+            }
+        }
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
@@ -24,7 +32,9 @@ abstract class AppDatabase : RoomDatabase() {
                     context.applicationContext,
                     AppDatabase::class.java,
                     "deeplink_database"
-                ).build()
+                )
+                    .addMigrations(MIGRATION_3_4)
+                    .build()
                 INSTANCE = instance
                 instance
             }
