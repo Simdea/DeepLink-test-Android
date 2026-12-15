@@ -99,3 +99,56 @@ export interface PlayDeveloperNotification {
     version?: string;
   };
 }
+
+export type WorkspaceRole = "OWNER" | "EDITOR" | "TESTER";
+
+export type WorkspaceBillingStatus = "ACTIVE" | "TRIALING" | "PAST_DUE" | "CANCELED";
+
+export type WorkspacePlan = "FREE" | "TEAM";
+
+export interface WorkspaceDocument {
+  id: string;
+  name: string;
+  plan: WorkspacePlan;
+  seatLimit: number;
+  activeSeats?: number;
+  ownerUid: string;
+  billingStatus: WorkspaceBillingStatus;
+  stripeCustomerId?: string | null;
+  stripeSubscriptionId?: string | null;
+  updatedAtEpochMs: number;
+}
+
+export interface WorkspaceMemberDocument {
+  uid: string;
+  role: WorkspaceRole;
+  email?: string | null;
+  addedAtEpochMs: number;
+}
+
+export interface VerifyApplePurchaseInput {
+  productId: string;
+  transactionId: string;
+  originalTransactionId?: string;
+  signedTransactionInfo?: string;
+  expiresAtEpochMs?: number | null;
+  environment?: string;
+  revoked?: boolean;
+}
+
+export interface VerifiedAppleTransaction {
+  productId: string;
+  transactionId: string;
+  originalTransactionId: string;
+  expiresAtEpochMs: number | null;
+  revoked: boolean;
+  environment: string;
+}
+
+export interface StripeWebhookEvent {
+  id: string;
+  type: string;
+  data: {
+    object: Record<string, unknown>;
+  };
+}

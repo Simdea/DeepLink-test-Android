@@ -1,7 +1,8 @@
 import * as admin from "firebase-admin";
-import { HttpsError, onCall } from "firebase-functions/v2/https";
+import { HttpsError, onCall, onRequest } from "firebase-functions/v2/https";
 import { onMessagePublished } from "firebase-functions/v2/pubsub";
 import { onSchedule } from "firebase-functions/v2/scheduler";
+import { StoreKit2TransactionVerifier, verifyApplePurchaseHandler } from "./appleBilling";
 import {
   EntitlementStore,
   FunctionsDomainError,
@@ -12,11 +13,20 @@ import {
 import { MonitorStore, PushNotifier, runScheduledLinkMonitorsHandler } from "./monitors";
 import { GooglePlayDeveloperApiClient } from "./playBilling";
 import {
+  WorkspaceStore,
+  handleStripeWebhookHandler,
+  manageWorkspaceMemberHandler,
+} from "./teams";
+import {
   EntitlementDocument,
   LinkMonitorDocument,
   PlayDeveloperNotification,
   PurchaseTokenIndexDoc,
+  VerifyApplePurchaseInput,
   VerifyPlayPurchaseInput,
+  WorkspaceDocument,
+  WorkspaceMemberDocument,
+  WorkspaceRole,
 } from "./types";
 
 if (admin.apps.length === 0) {
@@ -171,6 +181,57 @@ class FcmPushNotifier implements PushNotifier {
 const entitlementStore = new FirestoreEntitlementStore();
 const monitorStore = new FirestoreMonitorStore();
 const pushNotifier = new FcmPushNotifier();
+const appleVerifier = new StoreKit2TransactionVerifier();
+
+class FirestoreWorkspaceStore implements WorkspaceStore {
+  async getWorkspace(workspaceId: string): Promise<WorkspaceDocument | null> {
+    const snap = await db.doc(`workspaces/${workspaceId}`).get();
+    if (!snap.exists) return null;
+    return { id: snap.id, ...(snap.data() as Omit<WorkspaceDocument, "id">) };
+  }
+
+  async saveWorkspace(
+    workspaceId: string,
+    doc: Partial<WorkspaceDocument> & { id: string }
+  ): Promise<void> {
+    await db.doc(`workspaces/${workspaceId}`).set(doc, { merge: true });
+  }
+
+  async findWorkspaceByStripeSubscription(subscriptionId: string): Promise<WorkspaceDocument | null> {
+    const snap = await db
+      .collection("workspaces")
+      .where("stripeSubscriptionId", "==", subscriptionId)
+      .limit(1)
+      .get();
+    if (snap.empty) return null;
+    const first = snap.docs[0];
+    return { id: first.id, ...(first.data() as Omit<WorkspaceDocument, "id">) };
+  }
+
+  async getMember(workspaceId: string, uid: string): Promise<WorkspaceMemberDocument | null> {
+    const snap = await db.doc(`workspaces/${workspaceId}/members/${uid}`).get();
+    if (!snap.exists) return null;
+    return { uid: snap.id, ...(snap.data() as Omit<WorkspaceMemberDocument, "uid">) };
+  }
+
+  async listMembers(workspaceId: string): Promise<WorkspaceMemberDocument[]> {
+    const snap = await db.collection(`workspaces/${workspaceId}/members`).get();
+    return snap.docs.map((d) => ({
+      uid: d.id,
+      ...(d.data() as Omit<WorkspaceMemberDocument, "uid">),
+    }));
+  }
+
+  async saveMember(workspaceId: string, member: WorkspaceMemberDocument): Promise<void> {
+    await db.doc(`workspaces/${workspaceId}/members/${member.uid}`).set(member, { merge: true });
+  }
+
+  async removeMember(workspaceId: string, uid: string): Promise<void> {
+    await db.doc(`workspaces/${workspaceId}/members/${uid}`).delete();
+  }
+}
+
+const workspaceStore = new FirestoreWorkspaceStore();
 
 function toHttpsError(err: unknown): HttpsError {
   if (err instanceof FunctionsDomainError) {
@@ -218,4 +279,54 @@ export const runScheduledLinkMonitors = onSchedule("every 24 hours", async () =>
     store: monitorStore,
     notifier: pushNotifier,
   });
+});
+
+export const verifyApplePurchase = onCall(async (request) => {
+  try {
+    const input = (request.data ?? {}) as VerifyApplePurchaseInput;
+    return await verifyApplePurchaseHandler(request.auth?.uid, input, {
+      appleVerifier,
+      store: entitlementStore,
+    });
+  } catch (err) {
+    throw toHttpsError(err);
+  }
+});
+
+export const manageWorkspaceMember = onCall(async (request) => {
+  try {
+    const input = (request.data ?? {}) as {
+      action: "upsert" | "remove";
+      workspaceId: string;
+      targetUid: string;
+      role?: WorkspaceRole;
+      email?: string | null;
+    };
+    return await manageWorkspaceMemberHandler(request.auth?.uid, input, {
+      workspaceStore,
+    });
+  } catch (err) {
+    throw toHttpsError(err);
+  }
+});
+
+export const handleStripeWebhook = onRequest(async (req, res) => {
+  try {
+    const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET ?? "";
+    const signatureHeader = req.header("stripe-signature");
+    const rawBody = req.rawBody ? req.rawBody.toString("utf8") : JSON.stringify(req.body ?? {});
+    const result = await handleStripeWebhookHandler(rawBody, signatureHeader, {
+      webhookSecret,
+      workspaceStore,
+      entitlementStore,
+    });
+    res.status(200).json(result);
+  } catch (err) {
+    if (err instanceof FunctionsDomainError) {
+      const status = err.code === "permission-denied" ? 403 : 400;
+      res.status(status).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: err instanceof Error ? err.message : "Webhook error" });
+  }
 });
