@@ -8,6 +8,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -33,7 +34,8 @@ fun CollectionDetailsScreen(
     activeEnvironment: EnvironmentWithVariables? = null,
     onSelectEnvironment: (Int?) -> Unit = {},
     onManageEnvironments: () -> Unit = {},
-    onInspect: ((Deeplink) -> Unit)? = null
+    onInspect: ((Deeplink) -> Unit)? = null,
+    onRunQaSuite: (() -> Unit)? = null
 ) {
     Scaffold(
         topBar = {
@@ -59,13 +61,22 @@ fun CollectionDetailsScreen(
                     )
                 }
             )
+        },
+        floatingActionButton = {
+            if (onRunQaSuite != null && deeplinks.isNotEmpty()) {
+                ExtendedFloatingActionButton(
+                    onClick = onRunQaSuite,
+                    icon = { Icon(Icons.Default.PlayArrow, contentDescription = null) },
+                    text = { Text("Run QA Suite") }
+                )
+            }
         }
     ) { paddingValues ->
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(paddingValues),
-            contentPadding = PaddingValues(16.dp),
+            contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 88.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             items(

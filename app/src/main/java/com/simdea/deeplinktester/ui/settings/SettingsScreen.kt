@@ -59,6 +59,7 @@ import com.simdea.deeplinktester.core.model.DeepLinkBundleV2
 import com.simdea.deeplinktester.data.Collection
 import com.simdea.deeplinktester.data.preferences.ThemeOption
 import com.simdea.deeplinktester.monitors.LinkMonitor
+import com.simdea.deeplinktester.pairing.LanPairingState
 import com.simdea.deeplinktester.sync.AuthUser
 import com.simdea.deeplinktester.ui.ai.AiSettingsSection
 
@@ -104,7 +105,12 @@ fun SettingsScreen(
     onClearByokKey: () -> Unit = {},
     onTogglePreferOnDeviceOffline: (Boolean) -> Unit = {},
     onDownloadGeminiNano: () -> Unit = {},
-    onToggleCloudDisclosure: (Boolean) -> Unit = {}
+    onToggleCloudDisclosure: (Boolean) -> Unit = {},
+    lanPairingState: LanPairingState = LanPairingState(),
+    onToggleLanPairing: (Boolean) -> Unit = {},
+    onRegenerateLanPin: () -> Unit = {},
+    onClearLanDispatchLog: () -> Unit = {},
+    onShowMessage: (String) -> Unit = {}
 ) {
     var showExportDialog by remember { mutableStateOf(false) }
 
@@ -200,6 +206,22 @@ fun SettingsScreen(
                     )
                 }
             }
+
+            Spacer(modifier = Modifier.height(24.dp))
+
+            Text(
+                text = "CLI & AGENT PAIRING",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(bottom = 8.dp)
+            )
+            LanPairingSection(
+                state = lanPairingState,
+                onTogglePairing = onToggleLanPairing,
+                onRegeneratePin = onRegenerateLanPin,
+                onClearLog = onClearLanDispatchLog,
+                onShowMessage = onShowMessage
+            )
 
             Spacer(modifier = Modifier.height(24.dp))
 

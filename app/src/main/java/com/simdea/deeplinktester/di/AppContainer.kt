@@ -1,7 +1,9 @@
 package com.simdea.deeplinktester.di
 
 import android.content.Context
+import android.os.Build
 import androidx.lifecycle.ViewModelProvider
+import com.simdea.deeplinktester.BuildConfig
 import com.simdea.deeplinktester.ai.AiPreferencesRepository
 import com.simdea.deeplinktester.ai.AiRouter
 import com.simdea.deeplinktester.ai.AndroidNetworkConnectivityChecker
@@ -21,20 +23,25 @@ import com.simdea.deeplinktester.core.template.EnvironmentVariableValue
 import com.simdea.deeplinktester.data.AppDatabase
 import com.simdea.deeplinktester.data.DeeplinkDao
 import com.simdea.deeplinktester.data.EnvironmentDao
+import com.simdea.deeplinktester.data.QaDao
 import com.simdea.deeplinktester.data.SyncDao
 import com.simdea.deeplinktester.data.preferences.UserPreferencesRepository
 import com.simdea.deeplinktester.monitors.LinkMonitorRepository
 import com.simdea.deeplinktester.network.KtorHttpInspectorClient
+import com.simdea.deeplinktester.pairing.LanPairingServer
 import com.simdea.deeplinktester.platform.IntentLauncher
+import com.simdea.deeplinktester.qa.QaDeviceInfo
 import com.simdea.deeplinktester.sync.AuthRepository
 import com.simdea.deeplinktester.ui.diagnostics.DiagnosticsViewModel
 import com.simdea.deeplinktester.ui.environments.EnvironmentsViewModel
+import com.simdea.deeplinktester.ui.qa.QaRunnerViewModel
 
 interface AppContainer {
     val database: AppDatabase
     val deeplinkDao: DeeplinkDao
     val environmentDao: EnvironmentDao
     val syncDao: SyncDao
+    val qaDao: QaDao
     val userPreferencesRepository: UserPreferencesRepository
     val collectionBundleCodec: CollectionBundleCodec
     val intentLauncher: IntentLauncher
@@ -53,6 +60,8 @@ interface AppContainer {
     val geminiNanoProvider: GeminiNanoProvider
     val firebaseAiProvider: FirebaseAiProvider
     val aiRouter: AiRouter
+    val qaDeviceInfo: QaDeviceInfo
+    val lanPairingServer: LanPairingServer
 
     fun environmentsViewModelFactory(): ViewModelProvider.Factory
     fun diagnosticsViewModelFactory(
@@ -60,6 +69,7 @@ interface AppContainer {
         initialLaunchError: String? = null,
         secretVariablesProvider: () -> Map<String, EnvironmentVariableValue> = { emptyMap() }
     ): ViewModelProvider.Factory
+    fun qaRunnerViewModelFactory(collectionId: Int): ViewModelProvider.Factory
 }
 
 class DefaultAppContainer(context: Context) : AppContainer {
@@ -79,6 +89,10 @@ class DefaultAppContainer(context: Context) : AppContainer {
 
     override val syncDao: SyncDao by lazy {
         database.syncDao()
+    }
+
+    override val qaDao: QaDao by lazy {
+        database.qaDao()
     }
 
     override val userPreferencesRepository: UserPreferencesRepository by lazy {
@@ -170,6 +184,26 @@ class DefaultAppContainer(context: Context) : AppContainer {
         )
     }
 
+    override val qaDeviceInfo: QaDeviceInfo by lazy {
+        val model = listOfNotNull(
+            Build.MANUFACTURER?.takeIf { it.isNotBlank() },
+            Build.MODEL?.takeIf { it.isNotBlank() }
+        ).distinct().joinToString(" ").ifBlank { "Android Device" }
+        QaDeviceInfo(
+            deviceModel = model,
+            osVersion = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
+            appVersion = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
+        )
+    }
+
+    override val lanPairingServer: LanPairingServer by lazy {
+        LanPairingServer(
+            onLaunchRequest = { uri, config ->
+                intentLauncher.launch(uri, config)
+            }
+        )
+    }
+
     override fun environmentsViewModelFactory(): ViewModelProvider.Factory =
         EnvironmentsViewModel.provideFactory(
             environmentDao = environmentDao,
@@ -188,5 +222,16 @@ class DefaultAppContainer(context: Context) : AppContainer {
             aiCopilotService = aiRouter,
             aiPreferencesStore = aiPreferencesRepository,
             secretVariablesProvider = secretVariablesProvider
+        )
+
+    override fun qaRunnerViewModelFactory(collectionId: Int): ViewModelProvider.Factory =
+        QaRunnerViewModel.Factory(
+            collectionId = collectionId,
+            deeplinkDao = deeplinkDao,
+            environmentDao = environmentDao,
+            activeEnvironmentIdFlow = userPreferencesRepository.activeEnvironmentIdFlow,
+            qaDao = qaDao,
+            launchLink = { uri, config -> intentLauncher.launch(uri, config) },
+            deviceInfo = qaDeviceInfo
         )
 }

@@ -14,17 +14,20 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         Collection::class,
         DeeplinkCollectionCrossRef::class,
         EnvironmentEntity::class,
-        EnvironmentVariableEntity::class
+        EnvironmentVariableEntity::class,
+        QaRunEntity::class,
+        QaItemResultEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = true
 )
-@TypeConverters(SyncTypeConverters::class)
+@TypeConverters(SyncTypeConverters::class, QaTypeConverters::class)
 abstract class AppDatabase : RoomDatabase() {
 
     abstract fun deeplinkDao(): DeeplinkDao
     abstract fun environmentDao(): EnvironmentDao
     abstract fun syncDao(): SyncDao
+    abstract fun qaDao(): QaDao
 
     companion object {
         val MIGRATION_3_4 = object : Migration(3, 4) {
@@ -37,6 +40,8 @@ abstract class AppDatabase : RoomDatabase() {
 
         val MIGRATION_5_6: Migration = SyncMigration.MIGRATION_5_6
 
+        val MIGRATION_6_7: Migration = QaMigration.MIGRATION_6_7
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
@@ -47,7 +52,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "deeplink_database"
                 )
-                    .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                    .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                     .build()
                 INSTANCE = instance
                 instance
